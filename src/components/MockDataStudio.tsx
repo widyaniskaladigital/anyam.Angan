@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeftRight,
   ArrowRight,
   Check,
   Code2,
@@ -37,6 +38,7 @@ import {
 } from "../lib/queryEngine";
 import { executeSqlWithDriver, testSqlDriverConnection } from "../lib/sqlDriver";
 import { executeMongoWithDriver, testMongoDriverConnection } from "../lib/mongoDriver";
+import { nosqlToSqlQuery, sqlToNosqlQuery } from "../lib/queryConverter";
 import {
   StudioMonacoEditor,
   type StudioAutocompleteContext,
@@ -136,6 +138,7 @@ export function MockDataStudio({
   const [queryMode, setQueryMode] = useState<DatabaseEngine>(engine);
   const [queryRunning, setQueryRunning] = useState(false);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
+  const [convertNote, setConvertNote] = useState<string | null>(null);
 
   // Programmable Objects state
   const engineObjects = dbObjects.filter((o) => o.engine === engine);
@@ -158,6 +161,7 @@ export function MockDataStudio({
     setImportFormat(engine);
     setQueryResult(null);
     setObjRunResult(null);
+    setConvertNote(null);
     setActiveObjId(dbObjects.find((o) => o.engine === engine)?.id || "");
   }, [engine, projectKey]);
 
@@ -738,6 +742,11 @@ export function MockDataStudio({
                   <button
                     type="button"
                     onClick={() => {
+                      if (queryMode !== "sql") {
+                        const conv = nosqlToSqlQuery(lastQueryNosql);
+                        onChangeQuerySql(conv.query);
+                        setConvertNote(conv.note);
+                      }
                       setQueryMode("sql");
                       setQueryResult(null);
                     }}
@@ -750,6 +759,11 @@ export function MockDataStudio({
                   <button
                     type="button"
                     onClick={() => {
+                      if (queryMode !== "nosql") {
+                        const conv = sqlToNosqlQuery(lastQuerySql);
+                        onChangeQueryNosql(conv.query);
+                        setConvertNote(conv.note);
+                      }
                       setQueryMode("nosql");
                       setQueryResult(null);
                     }}
@@ -760,9 +774,31 @@ export function MockDataStudio({
                     Mongo (mingo)
                   </button>
                 </div>
-                <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-[#4ADE80]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (queryMode === "sql") {
+                      const conv = sqlToNosqlQuery(lastQuerySql);
+                      onChangeQueryNosql(conv.query);
+                      setConvertNote(conv.note);
+                      setQueryMode("nosql");
+                    } else {
+                      const conv = nosqlToSqlQuery(lastQueryNosql);
+                      onChangeQuerySql(conv.query);
+                      setConvertNote(conv.note);
+                      setQueryMode("sql");
+                    }
+                    setQueryResult(null);
+                  }}
+                  title="Konversi query saat ini ke dialek sebelah (SQL ⇄ Mongo)"
+                  className="h-6 px-2 rounded bg-[#1E293B] hover:bg-[#334155] text-[#CBD5E1] text-[10.5px] font-medium inline-flex items-center gap-1"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  <span>Konversi {queryMode === "sql" ? "→ Mongo" : "→ SQL"}</span>
+                </button>
+                <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-[#4ADE80]">
                   <Database className="w-3 h-3" />
-                  Driver siap · Ctrl+Enter jalankan
+                  Driver siap · Ctrl+Enter
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -887,6 +923,22 @@ export function MockDataStudio({
                 onCtrlEnter={() => executeQuery()}
               />
             </div>
+
+            {convertNote && (
+              <div className="px-4 py-1.5 bg-[#EFF6FF] border-b border-[#BFDBFE] flex items-center justify-between text-[11px] text-[#1D4ED8]">
+                <span className="inline-flex items-center gap-1.5">
+                  <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                  {convertNote}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setConvertNote(null)}
+                  className="text-[10.5px] font-semibold hover:underline"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
 
             <div className="flex-1 min-h-0 overflow-auto p-4 bg-[#F7F8FA]">
               {!queryResult ? (

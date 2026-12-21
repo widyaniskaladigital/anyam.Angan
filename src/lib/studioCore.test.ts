@@ -486,4 +486,217 @@ test("bpmnListToDbml captures db_action target tables", () => {
   assert.ok(parsed.tables.some((t) => t.name === "invoices"));
 });
 
+import {
+  addDbmlColumn,
+  deleteDbmlColumn,
+  deleteDbmlRef,
+  formatRelationCardinality,
+  updateDbmlColumn,
+  upsertDbmlRef,
+} from "./dbmlParser";
+import {
+  deleteNosqlField,
+  deleteNosqlRelation,
+  upsertNosqlField,
+  upsertNosqlRelation,
+} from "./nosqlSchema";
+import { nosqlToSqlQuery, sqlToNosqlQuery } from "./queryConverter";
+import { createComplexErpProject } from "./complexSeed";
+
+test("DBML visual column and relation CRUD helpers support length, PK, FK, and cardinalities", () => {
+  const base = `Table users {\n  id int [pk, increment]\n}\nTable profiles {\n  id int [pk, increment]\n}\n`;
+  const added = addDbmlColumn(base, "profiles", {
+    name: "bio_code",
+    baseType: "varchar",
+    length: "32",
+    pk: false,
+    increment: false,
+    notNull: true,
+    unique: true,
+    defaultValue: "STD",
+    fkEnabled: true,
+    fkTable: "users",
+    fkColumn: "id",
+    fkRelation: "-",
+  });
+  const parsedAdded = parseDbml(added);
+  assert.equal(parsedAdded.errors.length, 0);
+  const col = parsedAdded.tables.find((t) => t.name === "profiles")?.columns.find((c) => c.name === "bio_code");
+  assert.equal(col?.type, "varchar(32)");
+  assert.equal(col?.notNull, true);
+  assert.equal(col?.unique, true);
+  assert.equal(col?.defaultValue, "STD");
+  assert.ok(parsedAdded.refs.some((r) => r.fromTable === "profiles" && r.fromColumn === "bio_code" && r.relation === "-"));
+
+  const updated = updateDbmlColumn(added, "profiles", "bio_code", {
+    name: "user_code",
+    baseType: "varchar",
+    length: "64",
+    pk: false,
+    increment: false,
+    notNull: true,
+    unique: false,
+    fkEnabled: true,
+    fkTable: "users",
+    fkColumn: "id",
+    fkRelation: ">",
+  });
+  const parsedUpdated = parseDbml(updated);
+  assert.equal(parsedUpdated.errors.length, 0);
+  assert.ok(parsedUpdated.tables.find((t) => t.name === "profiles")?.columns.some((c) => c.name === "user_code" && c.type === "varchar(64)"));
+
+  const upsertedRef = upsertDbmlRef(updated, "profiles", "user_code", "<>", "users", "id");
+  assert.ok(parseDbml(upsertedRef).refs.some((r) => r.relation === "<>"));
+
+  assert.equal(formatRelationCardinality("-", "sql").label, "One to One");
+  assert.equal(formatRelationCardinality("-", "nosql", "embed").routeNote, "1:1 Embed");
+  assert.equal(formatRelationCardinality(">", "sql").label, "One to Many");
+  assert.equal(formatRelationCardinality("<>", "nosql").routeNote, "N:M Ref Array");
+
+  const refDeleted = deleteDbmlRef(upsertedRef, "profiles", "user_code", "users", "id");
+  assert.equal(parseDbml(refDeleted).refs.length, 0);
+
+  const colDeleted = deleteDbmlColumn(refDeleted, "profiles", "user_code");
+  assert.ok(!parseDbml(colDeleted).tables.find((t) => t.name === "profiles")?.columns.some((c) => c.name === "user_code"));
+});
+
+test("NoSQL field and relation CRUD helpers roundtrip cardinality and embed/reference modes", () => {
+  const base = JSON.stringify({
+    database: "toko",
+    engine: "mongodb",
+    collections: {
+      users: { fields: { _id: { type: "objectId", required: true } } },
+      profiles: { fields: { _id: { type: "objectId", required: true } } },
+    },
+  });
+  const added = upsertNosqlField(base, "profiles", null, {
+    name: "user_id",
+    type: "objectId",
+    maxLength: 24,
+    required: true,
+    unique: true,
+    fkEnabled: true,
+    fkTable: "users",
+    fkColumn: "id",
+    fkRelation: "-",
+    fkMode: "embed",
+  });
+  const parsedAdded = parseNosqlSchema(added);
+  assert.equal(parsedAdded.errors.length, 0);
+  assert.ok(parsedAdded.refs.some((r) => r.fromTable === "profiles" && r.fromColumn === "user_id" && r.relation === "-"));
+
+  const doc = JSON.parse(added);
+  assert.equal(doc.collections.profiles.fields.user_id.maxLength, 24);
+  assert.equal(doc.collections.profiles.fields.user_id.refMode, "embed");
+
+  const relUpdated = upsertNosqlRelation(added, "profiles", "user_id", "<>", "users", "id", "reference");
+  assert.equal(parseNosqlSchema(relUpdated).refs[0].relation, "<>");
+
+  const relDeleted = deleteNosqlRelation(relUpdated, "profiles", "user_id");
+  assert.equal(parseNosqlSchema(relDeleted).refs.length, 0);
+
+  const fldDeleted = deleteNosqlField(relDeleted, "profiles", "user_id");
+  assert.ok(!("user_id" in JSON.parse(fldDeleted).collections.profiles.fields));
+});
+
+test("sqlToNosqlQuery and nosqlToSqlQuery convert common queries accurately both ways", () => {
+  const showConv = sqlToNosqlQuery("SHOW TABLES;");
+  assert.equal(showConv.query, "show collections");
+  assert.equal(nosqlToSqlQuery(showConv.query).query, "SHOW TABLES;");
+
+  const selSql = "SELECT id, status FROM orders WHERE status = 'paid' AND total_amount >= 100000 ORDER BY id DESC LIMIT 5 OFFSET 2;";
+  const selMongo = sqlToNosqlQuery(selSql);
+  assert.equal(selMongo.converted, true);
+  assert.match(selMongo.query, /db\.orders\.find\(/);
+  assert.match(selMongo.query, /\.sort\(\{"id":-1\}\)/);
+  assert.match(selMongo.query, /\.skip\(2\)\.limit\(5\)/);
+  const backToSql = nosqlToSqlQuery(selMongo.query);
+  assert.equal(backToSql.converted, true);
+  assert.match(backToSql.query, /SELECT id, status FROM orders WHERE status = 'paid' AND total_amount >= 100000 ORDER BY id DESC LIMIT 5 OFFSET 2;/);
+
+  const grpSql = "SELECT channel, COUNT(*) AS total_order, SUM(total_amount) AS omzet FROM orders GROUP BY channel ORDER BY omzet DESC;";
+  const grpMongo = sqlToNosqlQuery(grpSql);
+  assert.equal(grpMongo.converted, true);
+  assert.match(grpMongo.query, /db\.orders\.aggregate\(/);
+  const grpBack = nosqlToSqlQuery(grpMongo.query);
+  assert.equal(grpBack.converted, true);
+  assert.match(grpBack.query, /SELECT channel, COUNT\(\*\) AS total_order, SUM\(total_amount\) AS omzet FROM orders GROUP BY channel ORDER BY omzet DESC;/);
+
+  const distMongo = sqlToNosqlQuery("SELECT DISTINCT channel FROM orders WHERE status != 'draft';");
+  assert.match(distMongo.query, /db\.orders\.distinct\("channel"/);
+  assert.match(nosqlToSqlQuery(distMongo.query).query, /SELECT DISTINCT channel FROM orders WHERE status != 'draft';/);
+
+  const updMongo = sqlToNosqlQuery("UPDATE orders SET status = 'shipped' WHERE id = 3;");
+  assert.match(updMongo.query, /db\.orders\.updateOne\(/);
+  assert.match(nosqlToSqlQuery(updMongo.query).query, /UPDATE orders SET status = 'shipped' WHERE id = 3;/);
+
+  const delMongo = sqlToNosqlQuery("DELETE FROM orders WHERE id = 9;");
+  assert.match(delMongo.query, /db\.orders\.deleteOne\(/);
+  assert.match(nosqlToSqlQuery(delMongo.query).query, /DELETE FROM orders WHERE id = 9;/);
+
+  const insMongo = sqlToNosqlQuery("INSERT INTO roles (id, name) VALUES (1, 'admin');");
+  assert.match(insMongo.query, /db\.roles\.insertOne\(/);
+  assert.match(nosqlToSqlQuery(insMongo.query).query, /INSERT INTO roles \(id, name\) VALUES \(1, 'admin'\);/);
+});
+
+test("createComplexErpProject is valid end-to-end across BPMN, DBML, NoSQL, SQLite, mingo, and Scaffold", async () => {
+  const erp = createComplexErpProject();
+  const sqlSchema = parseDbml(erp.dbml);
+  assert.equal(sqlSchema.errors.length, 0);
+  assert.equal(sqlSchema.tables.length, 12);
+  assert.ok(sqlSchema.refs.some((r) => r.relation === "-"), "must include 1:1 relation");
+  assert.ok(sqlSchema.refs.some((r) => r.relation === ">"), "must include 1:N relation");
+  assert.ok(sqlSchema.refs.some((r) => r.relation === "<>"), "must include N:M relation");
+
+  const nosqlSchema = parseNosqlSchema(erp.nosqlSchema || "{}");
+  assert.equal(nosqlSchema.errors.length, 0);
+  assert.equal(nosqlSchema.tables.length, 12);
+
+  // Verify logical N:M ref did not overwrite products.id PK
+  assert.deepEqual(erp.mockData.products.map((p) => p.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+
+  // Verify cross-diagram BPMN expansion erp_b1 -> erp_b2 -> erp_b3
+  const expanded = expandBpmnDiagramFlow("erp_b1", erp.bpmnDiagrams || [], erp.reusableComponents || []);
+  assert.ok(expanded.expandedLinksCount >= 2);
+  assert.equal(expanded.circularCount, 0);
+
+  // Verify SQL view and default query run on SQLite 3 WASM
+  const viewRes = await executeSqlWithDriver(
+    "SELECT * FROM v_ringkasan_channel;",
+    erp.mockData,
+    sqlSchema,
+    erp.dbObjects || []
+  );
+  assert.equal(viewRes.ok, true);
+  assert.ok(viewRes.rows.length > 0);
+
+  const sqlRes = await executeSqlWithDriver(
+    erp.lastQuerySql || "",
+    erp.mockData,
+    sqlSchema,
+    erp.dbObjects || []
+  );
+  assert.equal(sqlRes.ok, true);
+  assert.ok(sqlRes.rows.length > 0);
+
+  // Verify exact converted Mongo query runs on mingo and returns same row count
+  const convertedMongo = sqlToNosqlQuery(erp.lastQuerySql || "");
+  assert.equal(convertedMongo.converted, true);
+  const mongoConvRes = executeMongoWithDriver(convertedMongo.query, erp.mockData);
+  assert.equal(mongoConvRes.ok, true);
+  assert.equal(mongoConvRes.rows.length, sqlRes.rows.length);
+
+  // Verify default lastQueryNosql runs cleanly too
+  const mongoDefaultRes = executeMongoWithDriver(erp.lastQueryNosql || "", erp.mockData);
+  assert.equal(mongoDefaultRes.ok, true);
+  assert.equal(mongoDefaultRes.rows.length, sqlRes.rows.length);
+
+  // Verify project scaffold builds cleanly for monorepo + ddd
+  const files = generateProjectScaffold(erp, sqlSchema);
+  assert.ok(files.length > 10);
+  assert.ok(files.some((f) => f.path.includes("docs/bpmn/")));
+  assert.ok(files.some((f) => f.path.includes("src/pages/")));
+});
+
+
 

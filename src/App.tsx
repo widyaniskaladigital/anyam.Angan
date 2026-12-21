@@ -26,6 +26,7 @@ import {
 } from "./lib/mockGenerator";
 import { dbmlToNosqlJson, parseNosqlSchema } from "./lib/nosqlSchema";
 import { createSeedProjects } from "./lib/seedProjects";
+import { createComplexErpProject, ERP_PROJECT_ID } from "./lib/complexSeed";
 import { BpmnCanvas } from "./components/BpmnCanvas";
 import { DbmlStudio } from "./components/DbmlStudio";
 import { MockDataStudio } from "./components/MockDataStudio";
@@ -98,7 +99,11 @@ function loadInitialProjects(): StudioProject[] {
     if (raw) {
       const parsed = JSON.parse(raw) as StudioProject[];
       if (Array.isArray(parsed) && parsed.length > 0 && parsed[0]?.bpmn) {
-        return parsed.map(normalizeProject);
+        const normalized = parsed.map(normalizeProject);
+        if (!normalized.some((p) => p.id === ERP_PROJECT_ID)) {
+          return [...normalized, normalizeProject(createComplexErpProject())];
+        }
+        return normalized;
       }
     }
   } catch {
@@ -109,9 +114,10 @@ function loadInitialProjects(): StudioProject[] {
 
 export default function App() {
   const [projects, setProjects] = useState<StudioProject[]>(loadInitialProjects);
-  const [activeProjectId, setActiveProjectId] = useState<string>(
-    () => loadInitialProjects()[0].id
-  );
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => {
+    const list = loadInitialProjects();
+    return list.some((p) => p.id === ERP_PROJECT_ID) ? ERP_PROJECT_ID : list[0].id;
+  });
   const [step, setStep] = useState<StepId>("bpmn");
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPresetPrompt, setAiPresetPrompt] = useState<string | undefined>(undefined);

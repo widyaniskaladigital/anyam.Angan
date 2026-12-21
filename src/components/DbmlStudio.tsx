@@ -8,6 +8,7 @@ import {
   Download,
   KeyRound,
   LayoutGrid,
+  Link2,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,20 +18,34 @@ import {
 import type {
   DatabaseEngine,
   DbProgrammableObject,
+  DbmlColumn,
+  DbmlRef,
   DbmlSchema,
 } from "../types/studio";
 import {
+  addDbmlColumn,
   addStarterDbmlTable,
   dbmlToSql,
+  deleteDbmlColumn,
+  deleteDbmlRef,
   deleteDbmlTable,
+  formatRelationCardinality,
   parseDbml,
   renameDbmlTable,
+  splitDbmlColumnType,
+  updateDbmlColumn,
+  upsertDbmlRef,
+  type RelationCardinality,
 } from "../lib/dbmlParser";
 import { exportDbObjectsAsNosql, exportDbObjectsAsSql } from "../lib/dbObjects";
 import {
   addStarterNosqlCollection,
+  deleteNosqlField,
+  deleteNosqlRelation,
   nosqlToMongoValidatorJs,
   parseNosqlSchema,
+  upsertNosqlField,
+  upsertNosqlRelation,
 } from "../lib/nosqlSchema";
 import {
   StudioMonacoEditor,
@@ -52,9 +67,57 @@ interface DbmlStudioProps {
   onOpenAi: (presetPrompt?: string) => void;
 }
 
-const CARD_W = 236;
+const CARD_W = 248;
 const HEADER_H = 36;
 const ROW_H = 26;
+const FOOTER_H = 30;
+
+const SQL_TYPES = [
+  "int",
+  "bigint",
+  "varchar",
+  "char",
+  "text",
+  "decimal",
+  "numeric",
+  "boolean",
+  "date",
+  "timestamp",
+  "uuid",
+  "jsonb",
+];
+
+const NOSQL_TYPES = [
+  "objectId",
+  "string",
+  "int",
+  "double",
+  "bool",
+  "date",
+  "timestamp",
+  "object",
+  "array",
+  "reference",
+];
+
+interface FieldDraft {
+  tableName: string;
+  oldColName: string | null;
+  name: string;
+  baseType: string;
+  length: string;
+  pk: boolean;
+  increment: boolean;
+  notNull: boolean;
+  unique: boolean;
+  defaultValue: string;
+  note: string;
+  fkEnabled: boolean;
+  fkTable: string;
+  fkColumn: string;
+  fkRelation: RelationCardinality;
+  fkMode: "reference" | "embed";
+}
 
 function downloadFile(filename: string, content: string, mime = "text/plain") {
   const blob = new Blob([content], { type: mime });
@@ -86,6 +149,13 @@ export function DbmlStudio({
   const [showAddTable, setShowAddTable] = useState(false);
   const [editingTable, setEditingTable] = useState<string | null>(null);
   const [editingTableDraft, setEditingTableDraft] = useState("");
+  const [fieldDraft, setFieldDraft] = useState<FieldDraft | null>(null);
+  const [editingRef, setEditingRef] = useState<{
+    ref: DbmlRef;
+    relation: RelationCardinality;
+    refMode: "reference" | "embed";
+  } | null>(null);
+  const [showRouteBar, setShowRouteBar] = useState(true);
   const [draggingTable, setDraggingTable] = useState<{
     name: string;
     offsetX: number;
@@ -122,17 +192,41 @@ export function DbmlStudio({
     };
   }, [engine, schema, dbObjects]);
 
-  const nosqlFieldTypes = useMemo(() => {
-    const map: Record<string, string> = {};
+  const nosqlFieldMeta = useMemo(() => {
+    const map: Record<
+      string,
+      { type: string; maxLength?: number; refMode?: "reference" | "embed" }
+    > = {};
     if (engine !== "nosql") return map;
     try {
       const doc = JSON.parse(nosqlSchema) as {
-        collections?: Record<string, { fields?: Record<string, { type?: string } | string> }>;
+        collections?: Record<
+          string,
+          {
+            fields?: Record<
+              string,
+              | {
+                  type?: string;
+                  maxLength?: number;
+                  refMode?: "reference" | "embed";
+                }
+              | string
+            >;
+          }
+        >;
       };
       for (const [colName, colDef] of Object.entries(doc.collections || {})) {
         for (const [fName, fDef] of Object.entries(colDef?.fields || {})) {
           const key = `${colName}.${fName === "_id" ? "id" : fName}`;
-          map[key] = typeof fDef === "string" ? fDef : fDef?.type || "string";
+          if (typeof fDef === "string") {
+            map[key] = { type: fDef };
+          } else {
+            map[key] = {
+              type: fDef?.type || "string",
+              maxLength: fDef?.maxLength,
+              refMode: fDef?.refMode,
+            };
+          }
         }
       }
     } catch {
@@ -141,27 +235,205 @@ export function DbmlStudio({
     return map;
   }, [engine, nosqlSchema]);
 
+  const getCardHeight = (colCount: number) => HEADER_H + colCount * ROW_H + FOOTER_H;
+
   const getPos = (tableName: string, idx: number) => {
     if (erdPositions[tableName]) return erdPositions[tableName];
-    const col = idx % 3;
-    const row = Math.floor(idx / 3);
-    return { x: 40 + col * 278, y: 36 + row * 292 };
+    const colsPerRow = schema.tables.length >= 8 ? 4 : 3;
+    const col = idx % colsPerRow;
+    const row = Math.floor(idx / colsPerRow);
+    return { x: 40 + col * 364, y: 36 + row * 340 };
   };
 
   const autoArrange = () => {
+    const colsPerRow = schema.tables.length >= 8 ? 4 : 3;
     const next: Record<string, { x: number; y: number }> = {};
-    schema.tables.forEach((t, idx) => {
-      const col = idx % 3;
-      const row = Math.floor(idx / 3);
-      next[t.name] = { x: 36 + col * 278, y: 36 + row * 292 };
-    });
+    let currentY = 36;
+    for (let r = 0; r < schema.tables.length; r += colsPerRow) {
+      const slice = schema.tables.slice(r, r + colsPerRow);
+      let maxH = 180;
+      slice.forEach((t, cIdx) => {
+        next[t.name] = { x: 36 + cIdx * 364, y: currentY };
+        maxH = Math.max(maxH, getCardHeight(t.columns.length));
+      });
+      currentY += maxH + 56;
+    }
     onChangePositions(next);
+  };
+
+  const openAddField = (tableName: string) => {
+    const fallbackTarget =
+      schema.tables.find((t) => t.name !== tableName)?.name || "";
+    const fallbackCol =
+      schema.tables.find((t) => t.name === fallbackTarget)?.columns[0]?.name || "id";
+    setFieldDraft({
+      tableName,
+      oldColName: null,
+      name: "",
+      baseType: engine === "nosql" ? "string" : "varchar",
+      length: engine === "nosql" ? "" : "120",
+      pk: false,
+      increment: false,
+      notNull: false,
+      unique: false,
+      defaultValue: "",
+      note: "",
+      fkEnabled: false,
+      fkTable: fallbackTarget,
+      fkColumn: fallbackCol,
+      fkRelation: ">",
+      fkMode: "reference",
+    });
+  };
+
+  const openEditField = (tableName: string, col: DbmlColumn) => {
+    const existingRef = schema.refs.find(
+      (r) =>
+        (r.fromTable === tableName && r.fromColumn === col.name) ||
+        (r.toTable === tableName && r.toColumn === col.name && r.relation === "<")
+    );
+    const meta = nosqlFieldMeta[`${tableName}.${col.name}`];
+    const parsedType =
+      engine === "nosql"
+        ? {
+            baseType: meta?.type || "string",
+            length: meta?.maxLength ? String(meta.maxLength) : "",
+          }
+        : splitDbmlColumnType(col.type);
+
+    const isFromSide = existingRef?.fromTable === tableName && existingRef?.fromColumn === col.name;
+    const fkTable = existingRef
+      ? isFromSide
+        ? existingRef.toTable
+        : existingRef.fromTable
+      : schema.tables.find((t) => t.name !== tableName)?.name || "";
+    const fkColumn = existingRef
+      ? isFromSide
+        ? existingRef.toColumn
+        : existingRef.fromColumn
+      : schema.tables.find((t) => t.name === fkTable)?.columns[0]?.name || "id";
+
+    setFieldDraft({
+      tableName,
+      oldColName: col.name,
+      name: engine === "nosql" && col.pk && col.name === "id" ? "_id" : col.name,
+      baseType: parsedType.baseType,
+      length: parsedType.length,
+      pk: Boolean(col.pk),
+      increment: Boolean(col.increment),
+      notNull: Boolean(col.notNull),
+      unique: Boolean(col.unique),
+      defaultValue: col.defaultValue || "",
+      note: col.note || "",
+      fkEnabled: Boolean(existingRef),
+      fkTable,
+      fkColumn,
+      fkRelation: existingRef?.relation || ">",
+      fkMode: meta?.refMode || (existingRef?.relation === "-" ? "embed" : "reference"),
+    });
+  };
+
+  const handleSaveField = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fieldDraft || !fieldDraft.name.trim()) return;
+
+    if (engine === "nosql") {
+      const nextJson = upsertNosqlField(nosqlSchema, fieldDraft.tableName, fieldDraft.oldColName, {
+        name: fieldDraft.name,
+        type: fieldDraft.baseType,
+        maxLength:
+          fieldDraft.length.trim() && /^\d+$/.test(fieldDraft.length.trim())
+            ? Number(fieldDraft.length.trim())
+            : undefined,
+        required: fieldDraft.notNull || fieldDraft.pk,
+        unique: fieldDraft.unique,
+        defaultValue: fieldDraft.defaultValue,
+        description: fieldDraft.note,
+        fkEnabled: fieldDraft.fkEnabled,
+        fkTable: fieldDraft.fkTable,
+        fkColumn: fieldDraft.fkColumn,
+        fkRelation: fieldDraft.fkRelation,
+        fkMode: fieldDraft.fkMode,
+      });
+      onChangeNosqlSchema(nextJson);
+    } else {
+      const input = {
+        name: fieldDraft.name,
+        baseType: fieldDraft.baseType,
+        length: fieldDraft.length,
+        pk: fieldDraft.pk,
+        increment: fieldDraft.increment,
+        notNull: fieldDraft.notNull,
+        unique: fieldDraft.unique,
+        defaultValue: fieldDraft.defaultValue,
+        note: fieldDraft.note,
+        fkEnabled: fieldDraft.fkEnabled,
+        fkTable: fieldDraft.fkTable,
+        fkColumn: fieldDraft.fkColumn,
+        fkRelation: fieldDraft.fkRelation,
+      };
+      const nextDbml = fieldDraft.oldColName
+        ? updateDbmlColumn(dbml, fieldDraft.tableName, fieldDraft.oldColName, input)
+        : addDbmlColumn(dbml, fieldDraft.tableName, input);
+      onChangeDbml(nextDbml);
+    }
+    setFieldDraft(null);
+  };
+
+  const handleDeleteField = () => {
+    if (!fieldDraft || !fieldDraft.oldColName) return;
+    if (engine === "nosql") {
+      onChangeNosqlSchema(
+        deleteNosqlField(nosqlSchema, fieldDraft.tableName, fieldDraft.oldColName)
+      );
+    } else {
+      onChangeDbml(deleteDbmlColumn(dbml, fieldDraft.tableName, fieldDraft.oldColName));
+    }
+    setFieldDraft(null);
+  };
+
+  const handleSaveRef = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRef) return;
+    const { ref, relation, refMode } = editingRef;
+    if (engine === "nosql") {
+      onChangeNosqlSchema(
+        upsertNosqlRelation(
+          nosqlSchema,
+          ref.fromTable,
+          ref.fromColumn,
+          relation,
+          ref.toTable,
+          ref.toColumn,
+          refMode
+        )
+      );
+    } else {
+      onChangeDbml(
+        upsertDbmlRef(dbml, ref.fromTable, ref.fromColumn, relation, ref.toTable, ref.toColumn)
+      );
+    }
+    setEditingRef(null);
+  };
+
+  const handleDeleteRef = () => {
+    if (!editingRef) return;
+    const { ref } = editingRef;
+    if (engine === "nosql") {
+      onChangeNosqlSchema(deleteNosqlRelation(nosqlSchema, ref.fromTable, ref.fromColumn));
+    } else {
+      onChangeDbml(
+        deleteDbmlRef(dbml, ref.fromTable, ref.fromColumn, ref.toTable, ref.toColumn)
+      );
+    }
+    setEditingRef(null);
   };
 
   const handleAddTable = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = newTableName.trim();
     if (!raw) return;
+    const colsPerRow = schema.tables.length >= 8 ? 4 : 3;
     if (engine === "nosql") {
       const { json, collectionName } = addStarterNosqlCollection(nosqlSchema, raw);
       onChangeNosqlSchema(json);
@@ -169,8 +441,8 @@ export function DbmlStudio({
         onChangePositions({
           ...erdPositions,
           [collectionName]: {
-            x: 40 + (schema.tables.length % 3) * 278,
-            y: 36 + Math.floor(schema.tables.length / 3) * 292,
+            x: 40 + (schema.tables.length % colsPerRow) * 320,
+            y: 36 + Math.floor(schema.tables.length / colsPerRow) * 340,
           },
         });
       }
@@ -181,8 +453,8 @@ export function DbmlStudio({
         onChangePositions({
           ...erdPositions,
           [tableName]: {
-            x: 40 + (schema.tables.length % 3) * 278,
-            y: 36 + Math.floor(schema.tables.length / 3) * 292,
+            x: 40 + (schema.tables.length % colsPerRow) * 320,
+            y: 36 + Math.floor(schema.tables.length / colsPerRow) * 340,
           },
         });
       }
@@ -270,7 +542,7 @@ export function DbmlStudio({
   const fkColumns = useMemo(() => {
     const map = new Set<string>();
     for (const ref of schema.refs) {
-      if (ref.relation === ">" || ref.relation === "-") {
+      if (ref.relation === ">" || ref.relation === "-" || ref.relation === "<>") {
         map.add(`${ref.fromTable}.${ref.fromColumn}`);
       } else {
         map.add(`${ref.toTable}.${ref.toColumn}`);
@@ -280,30 +552,38 @@ export function DbmlStudio({
   }, [schema.refs]);
 
   const maxBoardWidth = useMemo(() => {
-    let max = 880;
+    let max = 960;
     schema.tables.forEach((t, i) => {
       const p = getPos(t.name, i);
-      max = Math.max(max, p.x + CARD_W + 60);
+      max = Math.max(max, p.x + CARD_W + 80);
     });
     return max;
   }, [schema.tables, erdPositions]);
 
   const maxBoardHeight = useMemo(() => {
-    let max = 560;
+    let max = 600;
     schema.tables.forEach((t, i) => {
       const p = getPos(t.name, i);
-      const h = HEADER_H + t.columns.length * ROW_H + 40;
-      max = Math.max(max, p.y + h + 40);
+      max = Math.max(max, p.y + getCardHeight(t.columns.length) + 60);
     });
     return max;
   }, [schema.tables, erdPositions]);
+
+  const typeOptions =
+    engine === "nosql"
+      ? NOSQL_TYPES
+      : [...SQL_TYPES, ...schema.enums.map((e) => e.name)];
+
+  const availableFkTargetCols =
+    fieldDraft && fieldDraft.fkTable
+      ? schema.tables.find((t) => t.name === fieldDraft.fkTable)?.columns.map((c) => c.name) || []
+      : [];
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#F7F8FA]">
       {/* Studio Sub-toolbar */}
       <div className="h-11 px-4 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-3 overflow-x-auto">
         <div className="flex items-center gap-3 text-xs text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
-          {/* SQL / NoSQL Engine Switcher */}
           <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md border border-[#E2E8F0]">
             <button
               type="button"
@@ -493,14 +773,26 @@ export function DbmlStudio({
             </div>
 
             {rightView === "erd" ? (
-              <button
-                type="button"
-                onClick={autoArrange}
-                className="text-xs font-medium text-[#475569] hover:text-[#0F172A] flex items-center gap-1 whitespace-nowrap"
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Rapikan Posisi</span>
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowRouteBar((v) => !v)}
+                  className="text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>
+                    Rute ({schema.refs.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={autoArrange}
+                  className="text-xs font-medium text-[#475569] hover:text-[#0F172A] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Rapikan Posisi</span>
+                </button>
+              </div>
             ) : (
               <div className="flex items-center gap-2">
                 <button
@@ -531,6 +823,52 @@ export function DbmlStudio({
               </div>
             )}
           </div>
+
+          {/* Collapsible Route Summary Bar (SQL vs NoSQL) */}
+          {rightView === "erd" && showRouteBar && schema.refs.length > 0 && (
+            <div className="px-3 py-1.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center gap-1.5 overflow-x-auto text-[10.5px]">
+              <span className="font-semibold text-[#475569] shrink-0">
+                {engine === "nosql" ? "Rute NoSQL:" : "Rute SQL:"}
+              </span>
+              {schema.refs.map((ref) => {
+                const refMeta = nosqlFieldMeta[`${ref.fromTable}.${ref.fromColumn}`];
+                const info = formatRelationCardinality(
+                  ref.relation,
+                  engine,
+                  refMeta?.refMode
+                );
+                return (
+                  <button
+                    key={ref.id}
+                    type="button"
+                    onClick={() =>
+                      setEditingRef({
+                        ref,
+                        relation: ref.relation,
+                        refMode:
+                          refMeta?.refMode || (ref.relation === "-" ? "embed" : "reference"),
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded border whitespace-nowrap shrink-0 font-mono transition-colors ${
+                      ref.relation === "-"
+                        ? "bg-[#FEF3C7]/70 border-[#F59E0B]/40 text-[#92400E] hover:bg-[#FEF3C7]"
+                        : ref.relation === "<>"
+                        ? "bg-[#F3E8FF]/80 border-[#A855F7]/40 text-[#6B21A8] hover:bg-[#F3E8FF]"
+                        : engine === "nosql"
+                        ? "bg-[#F0FDF4] border-[#22C55E]/40 text-[#166534] hover:bg-[#DCFCE7]"
+                        : "bg-white border-[#CBD5E1] text-[#334155] hover:border-[#2563EB]"
+                    }`}
+                  >
+                    {ref.fromTable}.{ref.fromColumn} → {ref.toTable}.
+                    {engine === "nosql" && ref.toColumn === "id" ? "_id" : ref.toColumn}{" "}
+                    <span className="font-sans font-semibold">
+                      ({info.label} · {info.routeNote})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {rightView === "erd" ? (
             <div
@@ -588,28 +926,116 @@ export function DbmlStudio({
                       const ex = fRight ? tPos.x : tPos.x + CARD_W;
                       const mx = (sx + ex) / 2;
 
+                      const strokeColor =
+                        ref.relation === "-"
+                          ? "#D97706"
+                          : ref.relation === "<>"
+                          ? "#7C3AED"
+                          : engine === "nosql"
+                          ? "#15803D"
+                          : "#2563EB";
+
                       return (
                         <g key={ref.id}>
                           <path
                             d={`M ${sx} ${fy} C ${mx} ${fy}, ${mx} ${ty}, ${ex} ${ty}`}
                             fill="none"
-                            stroke="#64748B"
-                            strokeWidth={1.5}
-                            strokeDasharray={engine === "nosql" ? "5 4" : undefined}
+                            stroke={strokeColor}
+                            strokeWidth={1.6}
+                            strokeOpacity={0.75}
+                            strokeDasharray={
+                              ref.relation === "<>"
+                                ? "3 3"
+                                : engine === "nosql"
+                                ? "5 4"
+                                : undefined
+                            }
                           />
-                          <circle cx={sx} cy={fy} r={3.5} fill="#2563EB" />
+                          {/* Crow's foot / cardinality endpoint indicators */}
+                          <circle cx={sx} cy={fy} r={3.5} fill={strokeColor} />
                           <circle
                             cx={ex}
                             cy={ty}
                             r={3.5}
                             fill="#FFFFFF"
-                            stroke="#2563EB"
-                            strokeWidth={1.5}
+                            stroke={strokeColor}
+                            strokeWidth={1.6}
                           />
                         </g>
                       );
                     })}
                   </svg>
+
+                  {/* Clickable Cardinality Labels on Relation Arrows */}
+                  {schema.refs.map((ref) => {
+                    const fIdx = schema.tables.findIndex((t) => t.name === ref.fromTable);
+                    const tIdx = schema.tables.findIndex((t) => t.name === ref.toTable);
+                    if (fIdx === -1 || tIdx === -1) return null;
+                    const fTable = schema.tables[fIdx];
+                    const tTable = schema.tables[tIdx];
+                    const fPos = getPos(fTable.name, fIdx);
+                    const tPos = getPos(tTable.name, tIdx);
+                    const fcIdx = Math.max(
+                      0,
+                      fTable.columns.findIndex((c) => c.name === ref.fromColumn)
+                    );
+                    const tcIdx = Math.max(
+                      0,
+                      tTable.columns.findIndex((c) => c.name === ref.toColumn)
+                    );
+                    const fy = fPos.y + HEADER_H + fcIdx * ROW_H + ROW_H / 2;
+                    const ty = tPos.y + HEADER_H + tcIdx * ROW_H + ROW_H / 2;
+                    const fRight = fPos.x <= tPos.x;
+                    const sx = fRight ? fPos.x + CARD_W : fPos.x;
+                    const ex = fRight ? tPos.x : tPos.x + CARD_W;
+                    const lx = (sx + ex) / 2;
+                    const ly = (fy + ty) / 2;
+                    const refMeta = nosqlFieldMeta[`${ref.fromTable}.${ref.fromColumn}`];
+                    const info = formatRelationCardinality(
+                      ref.relation,
+                      engine,
+                      refMeta?.refMode
+                    );
+                    const labelColor =
+                      ref.relation === "-"
+                        ? "border-[#F59E0B] bg-[#FFFBEB] text-[#92400E]"
+                        : ref.relation === "<>"
+                        ? "border-[#9333EA] bg-[#FAF5FF] text-[#6B21A8]"
+                        : engine === "nosql"
+                        ? "border-[#16A34A] bg-[#F0FDF4] text-[#166534]"
+                        : "border-[#2563EB]/60 bg-white text-[#1D4ED8]";
+
+                    return (
+                      <button
+                        key={`lbl_${ref.id}`}
+                        type="button"
+                        onClick={() =>
+                          setEditingRef({
+                            ref,
+                            relation: ref.relation,
+                            refMode:
+                              refMeta?.refMode ||
+                              (ref.relation === "-" ? "embed" : "reference"),
+                          })
+                        }
+                        title={`${ref.fromTable}.${ref.fromColumn} → ${ref.toTable}.${ref.toColumn} (${info.label} · ${info.routeNote}). Klik untuk ubah.`}
+                        style={{
+                          left: lx,
+                          top: ly,
+                          transform: "translate(-50%, -50%)",
+                        }}
+                        className={`absolute z-30 px-1.5 py-0.5 rounded-full border shadow-sm text-[9.5px] font-semibold whitespace-nowrap leading-none hover:scale-105 transition-transform ${labelColor}`}
+                      >
+                        {engine === "nosql"
+                          ? ref.relation === "-"
+                            ? `1:1 · ${refMeta?.refMode === "reference" ? "Ref" : "Embed"}`
+                            : ref.relation === "<>"
+                            ? "N:M · Ref[]"
+                            : `1:N · ${refMeta?.refMode === "embed" ? "Embed" : "$lookup"}`
+                          : info.label}
+                      </button>
+                    );
+                  })}
 
                   {schema.tables.map((table, idx) => {
                     const pos = getPos(table.name, idx);
@@ -617,8 +1043,9 @@ export function DbmlStudio({
                     return (
                       <div
                         key={table.name}
+                        data-table-card={table.name}
                         style={{ left: pos.x, top: pos.y, width: CARD_W }}
-                        className="group absolute rounded-lg border border-[#CBD5E1] bg-white shadow-xs overflow-hidden select-none"
+                        className="group absolute z-20 rounded-lg border border-[#CBD5E1] bg-white shadow-xs overflow-hidden select-none"
                       >
                         <div
                           onPointerDown={(e) => {
@@ -702,10 +1129,20 @@ export function DbmlStudio({
                         <div className="divide-y divide-[#F1F5F9]">
                           {table.columns.map((col) => {
                             const isFk = fkColumns.has(`${table.name}.${col.name}`);
+                            const meta = nosqlFieldMeta[`${table.name}.${col.name}`];
+                            const typeDisplay =
+                              engine === "nosql"
+                                ? `${meta?.type || col.type}${
+                                    meta?.maxLength ? `(${meta.maxLength})` : ""
+                                  }`
+                                : col.type;
                             return (
-                              <div
+                              <button
                                 key={col.name}
-                                className="h-[26px] px-3 flex items-center justify-between gap-2 text-[11px]"
+                                type="button"
+                                onClick={() => openEditField(table.name, col)}
+                                title="Klik untuk edit tipe, panjang, PK, FK, atau hapus field"
+                                className="w-full h-[26px] px-3 hover:bg-[#EFF6FF] flex items-center justify-between gap-2 text-[11px] text-left transition-colors"
                               >
                                 <span className="flex items-center gap-1.5 min-w-0 font-mono text-[#0F172A]">
                                   {col.pk ? (
@@ -722,14 +1159,24 @@ export function DbmlStudio({
                                   </span>
                                 </span>
                                 <span className="text-[10px] font-mono text-[#64748B] shrink-0">
-                                  {engine === "nosql"
-                                    ? nosqlFieldTypes[`${table.name}.${col.name}`] || col.type
-                                    : col.type}
+                                  {typeDisplay}
                                 </span>
-                              </div>
+                              </button>
                             );
                           })}
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => openAddField(table.name)}
+                          className={`w-full h-[30px] px-3 border-t border-[#E2E8F0] flex items-center justify-center gap-1 text-[10.5px] font-medium transition-colors ${
+                            engine === "nosql"
+                              ? "text-[#15803D] hover:bg-[#F0FDF4]"
+                              : "text-[#2563EB] hover:bg-[#EFF6FF]"
+                          }`}
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Tambah Field</span>
+                        </button>
                       </div>
                     );
                   })}
@@ -748,6 +1195,401 @@ export function DbmlStudio({
           )}
         </section>
       </div>
+
+      {/* Visual Field Editor Modal (Add / Edit / Delete Field) */}
+      {fieldDraft && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Editor Field Database"
+        >
+          <form
+            onSubmit={handleSaveField}
+            className="w-full max-w-md rounded-xl bg-white border border-[#E2E8F0] shadow-xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  {fieldDraft.oldColName ? "Edit Field" : "Tambah Field Baru"}
+                </h3>
+                <p className="text-[11px] font-mono text-[#64748B]">
+                  {engine === "nosql" ? "Koleksi" : "Tabel"}: {fieldDraft.tableName}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup editor field"
+                onClick={() => setFieldDraft(null)}
+                className="w-7 h-7 rounded hover:bg-[#F1F5F9] flex items-center justify-center text-[#64748B]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">
+                  Nama Field
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={fieldDraft.name}
+                  onChange={(e) => setFieldDraft({ ...fieldDraft, name: e.target.value })}
+                  placeholder={engine === "nosql" ? "mis. total_harga" : "mis. phone_number"}
+                  className="w-full h-8 px-2.5 font-mono rounded-md border border-[#CBD5E1] focus:border-[#2563EB] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">
+                    Tipe Data ({engine === "nosql" ? "BSON" : "SQL"})
+                  </label>
+                  <select
+                    value={fieldDraft.baseType}
+                    onChange={(e) =>
+                      setFieldDraft({ ...fieldDraft, baseType: e.target.value })
+                    }
+                    className="w-full h-8 px-2 font-mono rounded-md border border-[#CBD5E1] bg-white"
+                  >
+                    {typeOptions.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">
+                    Length / Precision
+                  </label>
+                  <input
+                    type="text"
+                    value={fieldDraft.length}
+                    onChange={(e) =>
+                      setFieldDraft({ ...fieldDraft, length: e.target.value })
+                    }
+                    placeholder={
+                      fieldDraft.baseType === "decimal" ? "12,2" : "120 (opsional)"
+                    }
+                    className="w-full h-8 px-2.5 font-mono rounded-md border border-[#CBD5E1]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <label className="flex items-center gap-2 cursor-pointer text-[#334155]">
+                  <input
+                    type="checkbox"
+                    checked={fieldDraft.pk}
+                    onChange={(e) =>
+                      setFieldDraft({ ...fieldDraft, pk: e.target.checked })
+                    }
+                  />
+                  <span>Primary Key (PK)</span>
+                </label>
+                {engine === "sql" && (
+                  <label className="flex items-center gap-2 cursor-pointer text-[#334155]">
+                    <input
+                      type="checkbox"
+                      checked={fieldDraft.increment}
+                      disabled={!fieldDraft.pk}
+                      onChange={(e) =>
+                        setFieldDraft({ ...fieldDraft, increment: e.target.checked })
+                      }
+                    />
+                    <span className={!fieldDraft.pk ? "text-[#94A3B8]" : ""}>
+                      Auto Increment
+                    </span>
+                  </label>
+                )}
+                <label className="flex items-center gap-2 cursor-pointer text-[#334155]">
+                  <input
+                    type="checkbox"
+                    checked={fieldDraft.notNull}
+                    onChange={(e) =>
+                      setFieldDraft({ ...fieldDraft, notNull: e.target.checked })
+                    }
+                  />
+                  <span>{engine === "nosql" ? "Required" : "Not Null"}</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-[#334155]">
+                  <input
+                    type="checkbox"
+                    checked={fieldDraft.unique}
+                    onChange={(e) =>
+                      setFieldDraft({ ...fieldDraft, unique: e.target.checked })
+                    }
+                  />
+                  <span>Unique</span>
+                </label>
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">
+                  Default Value (opsional)
+                </label>
+                <input
+                  type="text"
+                  value={fieldDraft.defaultValue}
+                  onChange={(e) =>
+                    setFieldDraft({ ...fieldDraft, defaultValue: e.target.value })
+                  }
+                  placeholder="mis. active, 0, now()"
+                  className="w-full h-8 px-2.5 font-mono rounded-md border border-[#CBD5E1]"
+                />
+              </div>
+
+              {/* Foreign Key / Relation Section */}
+              <div className="pt-2 border-t border-[#E2E8F0] space-y-2.5">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-[#0F172A]">
+                  <input
+                    type="checkbox"
+                    checked={fieldDraft.fkEnabled}
+                    onChange={(e) =>
+                      setFieldDraft({ ...fieldDraft, fkEnabled: e.target.checked })
+                    }
+                  />
+                  <span>
+                    {engine === "nosql"
+                      ? "Relasi / Referensi Koleksi (REF)"
+                      : "Foreign Key / Relasi Tabel (FK)"}
+                  </span>
+                </label>
+
+                {fieldDraft.fkEnabled && (
+                  <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] text-[#64748B] mb-1">
+                          {engine === "nosql" ? "Koleksi Tujuan" : "Tabel Tujuan"}
+                        </label>
+                        <select
+                          value={fieldDraft.fkTable}
+                          onChange={(e) => {
+                            const nextTbl = e.target.value;
+                            const firstCol =
+                              schema.tables.find((t) => t.name === nextTbl)?.columns[0]
+                                ?.name || "id";
+                            setFieldDraft({
+                              ...fieldDraft,
+                              fkTable: nextTbl,
+                              fkColumn: firstCol,
+                            });
+                          }}
+                          className="w-full h-8 px-2 font-mono rounded border border-[#CBD5E1] bg-white"
+                        >
+                          {schema.tables.map((t) => (
+                            <option key={t.name} value={t.name}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#64748B] mb-1">
+                          Kolom Tujuan
+                        </label>
+                        <select
+                          value={fieldDraft.fkColumn}
+                          onChange={(e) =>
+                            setFieldDraft({ ...fieldDraft, fkColumn: e.target.value })
+                          }
+                          className="w-full h-8 px-2 font-mono rounded border border-[#CBD5E1] bg-white"
+                        >
+                          {availableFkTargetCols.map((cn) => (
+                            <option key={cn} value={cn}>
+                              {engine === "nosql" && cn === "id" ? "_id" : cn}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] text-[#64748B] mb-1">
+                          Kardinalitas Panah
+                        </label>
+                        <select
+                          value={fieldDraft.fkRelation}
+                          onChange={(e) =>
+                            setFieldDraft({
+                              ...fieldDraft,
+                              fkRelation: e.target.value as RelationCardinality,
+                            })
+                          }
+                          className="w-full h-8 px-2 rounded border border-[#CBD5E1] bg-white"
+                        >
+                          <option value=">">One to Many (Many → One)</option>
+                          <option value="<">One to Many (1:N)</option>
+                          <option value="-">One to One (1:1)</option>
+                          <option value="<>">Many to Many (N:M)</option>
+                        </select>
+                      </div>
+                      {engine === "nosql" && (
+                        <div>
+                          <label className="block text-[11px] text-[#64748B] mb-1">
+                            Strategi NoSQL
+                          </label>
+                          <select
+                            value={fieldDraft.fkMode}
+                            onChange={(e) =>
+                              setFieldDraft({
+                                ...fieldDraft,
+                                fkMode: e.target.value as "reference" | "embed",
+                              })
+                            }
+                            className="w-full h-8 px-2 rounded border border-[#CBD5E1] bg-white"
+                          >
+                            <option value="reference">Reference ($lookup)</option>
+                            <option value="embed">Embedded Document</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between">
+              {fieldDraft.oldColName ? (
+                <button
+                  type="button"
+                  onClick={handleDeleteField}
+                  className="h-8 px-3 rounded-md border border-[#FECACA] bg-white text-[#DC2626] hover:bg-[#FEF2F2] text-xs font-medium flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus Field</span>
+                </button>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFieldDraft(null)}
+                  className="h-8 px-3 rounded-md border border-[#E2E8F0] bg-white text-xs font-medium text-[#475569]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="h-8 px-4 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium"
+                >
+                  Simpan Field
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Relation Arrow Editor Modal */}
+      {editingRef && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Editor Relasi ERD"
+        >
+          <form
+            onSubmit={handleSaveRef}
+            className="w-full max-w-sm rounded-xl bg-white border border-[#E2E8F0] shadow-xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Atur Kardinalitas & Rute Relasi
+              </h3>
+              <button
+                type="button"
+                aria-label="Tutup editor relasi"
+                onClick={() => setEditingRef(null)}
+                className="w-7 h-7 rounded hover:bg-[#F1F5F9] flex items-center justify-center text-[#64748B]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <div className="p-2.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] font-mono text-[11px] text-[#0F172A]">
+                {editingRef.ref.fromTable}.{editingRef.ref.fromColumn} →{" "}
+                {editingRef.ref.toTable}.
+                {engine === "nosql" && editingRef.ref.toColumn === "id"
+                  ? "_id"
+                  : editingRef.ref.toColumn}
+              </div>
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">
+                  Jenis Hubungan
+                </label>
+                <select
+                  value={editingRef.relation}
+                  onChange={(e) =>
+                    setEditingRef({
+                      ...editingRef,
+                      relation: e.target.value as RelationCardinality,
+                    })
+                  }
+                  className="w-full h-8 px-2 rounded-md border border-[#CBD5E1] bg-white"
+                >
+                  <option value=">">One to Many (Many → One)</option>
+                  <option value="<">One to Many (1:N)</option>
+                  <option value="-">One to One (1:1)</option>
+                  <option value="<>">Many to Many (N:M)</option>
+                </select>
+              </div>
+              {engine === "nosql" && (
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">
+                    Rute Penyimpanan NoSQL
+                  </label>
+                  <select
+                    value={editingRef.refMode}
+                    onChange={(e) =>
+                      setEditingRef({
+                        ...editingRef,
+                        refMode: e.target.value as "reference" | "embed",
+                      })
+                    }
+                    className="w-full h-8 px-2 rounded-md border border-[#CBD5E1] bg-white"
+                  >
+                    <option value="reference">Reference ID ($lookup)</option>
+                    <option value="embed">Embedded Sub-document</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            <div className="px-4 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between">
+              <button
+                type="button"
+                onClick={handleDeleteRef}
+                className="h-8 px-3 rounded-md border border-[#FECACA] bg-white text-[#DC2626] hover:bg-[#FEF2F2] text-xs font-medium"
+              >
+                Hapus Relasi
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingRef(null)}
+                  className="h-8 px-3 rounded-md border border-[#E2E8F0] bg-white text-xs text-[#475569]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="h-8 px-4 rounded-md bg-[#2563EB] text-white text-xs font-medium"
+                >
+                  Simpan
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

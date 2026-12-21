@@ -2,9 +2,12 @@ import type { DbmlColumn, DbmlRef, DbmlSchema, DbmlTable } from "../types/studio
 
 export interface NosqlFieldDef {
   type: string;
+  maxLength?: number;
   required?: boolean;
   unique?: boolean;
   ref?: string;
+  refCardinality?: ">" | "<" | "-" | "<>";
+  refMode?: "reference" | "embed";
   default?: unknown;
   description?: string;
 }
@@ -51,12 +54,21 @@ function nosqlTypeToDbmlType(nType: string): string {
 /** Convert relational DBML schema into a clean NoSQL JSON schema document */
 export function dbmlToNosqlJson(schema: DbmlSchema, projectName = "rangka_app"): string {
   const collections: Record<string, NosqlCollectionDef> = {};
-  const fkLookup = new Map<string, string>();
+  const fkLookup = new Map<
+    string,
+    { target: string; relation: ">" | "<" | "-" | "<>" }
+  >();
   for (const ref of schema.refs) {
-    if (ref.relation === ">" || ref.relation === "-") {
-      fkLookup.set(`${ref.fromTable}.${ref.fromColumn}`, `${ref.toTable}.${ref.toColumn}`);
+    if (ref.relation === ">" || ref.relation === "-" || ref.relation === "<>") {
+      fkLookup.set(`${ref.fromTable}.${ref.fromColumn}`, {
+        target: `${ref.toTable}.${ref.toColumn}`,
+        relation: ref.relation,
+      });
     } else if (ref.relation === "<") {
-      fkLookup.set(`${ref.toTable}.${ref.toColumn}`, `${ref.fromTable}.${ref.fromColumn}`);
+      fkLookup.set(`${ref.toTable}.${ref.toColumn}`, {
+        target: `${ref.fromTable}.${ref.fromColumn}`,
+        relation: "<",
+      });
     }
   }
 
@@ -65,17 +77,23 @@ export function dbmlToNosqlJson(schema: DbmlSchema, projectName = "rangka_app"):
     const indexes: Array<{ fields: Record<string, 1 | -1>; unique?: boolean }> = [];
     for (const col of table.columns) {
       const fName = col.name === "id" ? "_id" : col.name;
-      const refTarget = fkLookup.get(`${table.name}.${col.name}`);
+      const refInfo = fkLookup.get(`${table.name}.${col.name}`);
+      const lenMatch = col.type.match(/\((\d+)\)/);
       const def: NosqlFieldDef = {
         type: col.pk && col.name === "id" ? "objectId" : sqlTypeToNosqlType(col.type),
       };
+      if (lenMatch && def.type === "string") {
+        def.maxLength = Number(lenMatch[1]);
+      }
       if (col.notNull || col.pk) def.required = true;
       if (col.unique && !col.pk) {
         def.unique = true;
         indexes.push({ fields: { [fName]: 1 }, unique: true });
       }
-      if (refTarget) {
-        def.ref = refTarget.replace(/\.id$/, "._id");
+      if (refInfo) {
+        def.ref = refInfo.target.replace(/\.id$/, "._id");
+        def.refCardinality = refInfo.relation;
+        def.refMode = refInfo.relation === "-" ? "embed" : "reference";
       }
       if (col.defaultValue !== undefined) def.default = col.defaultValue;
       if (col.note) def.description = col.note;
@@ -149,11 +167,18 @@ export function parseNosqlSchema(source: string): DbmlSchema {
         if (typeof fDef === "object" && typeof fDef?.ref === "string" && fDef.ref.includes(".")) {
           const [tTable, tCol] = fDef.ref.split(".");
           if (tTable && tCol) {
+            const rel =
+              fDef.refCardinality === "-" ||
+              fDef.refCardinality === "<" ||
+              fDef.refCardinality === "<>" ||
+              fDef.refCardinality === ">"
+                ? fDef.refCardinality
+                : ">";
             refs.push({
               id: `nref_${refCounter++}`,
               fromTable: colName,
               fromColumn: mappedName,
-              relation: ">",
+              relation: rel,
               toTable: tTable,
               toColumn: tCol === "_id" ? "id" : tCol,
             });
@@ -251,5 +276,163 @@ export function addStarterNosqlCollection(source: string, rawName: string): { js
     return { json: JSON.stringify(doc, null, 2), collectionName };
   } catch {
     return { json: source, collectionName };
+  }
+}
+
+export interface NosqlFieldEditorInput {
+  name: string;
+  type: string;
+  maxLength?: number;
+  required?: boolean;
+  unique?: boolean;
+  defaultValue?: string;
+  description?: string;
+  fkEnabled?: boolean;
+  fkTable?: string;
+  fkColumn?: string;
+  fkRelation?: ">" | "<" | "-" | "<>";
+  fkMode?: "reference" | "embed";
+}
+
+function sanitizeFieldKey(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_]/g, "_")
+    .replace(/_+/g, "_");
+  return cleaned || "field";
+}
+
+export function upsertNosqlField(
+  source: string,
+  collectionName: string,
+  oldFieldName: string | null,
+  input: NosqlFieldEditorInput
+): string {
+  try {
+    const doc = JSON.parse(source) as NosqlSchemaDoc;
+    const col = doc.collections?.[collectionName];
+    if (!col) return source;
+    if (!col.fields) col.fields = {};
+
+    const nextKey = sanitizeFieldKey(input.name);
+    const def: NosqlFieldDef = {
+      type: input.type || "string",
+    };
+    if (input.maxLength && input.maxLength > 0) def.maxLength = input.maxLength;
+    if (input.required) def.required = true;
+    if (input.unique) def.unique = true;
+    if (input.defaultValue !== undefined && input.defaultValue.trim() !== "") {
+      def.default = input.defaultValue.trim();
+    }
+    if (input.description && input.description.trim() !== "") {
+      def.description = input.description.trim();
+    }
+    if (input.fkEnabled && input.fkTable && input.fkColumn) {
+      const targetCol = input.fkColumn === "id" ? "_id" : input.fkColumn;
+      def.ref = `${input.fkTable}.${targetCol}`;
+      def.refCardinality = input.fkRelation || ">";
+      def.refMode = input.fkMode || (def.refCardinality === "-" ? "embed" : "reference");
+    }
+
+    if (oldFieldName && oldFieldName !== nextKey) {
+      const rebuilt: Record<string, NosqlFieldDef> = {};
+      for (const [k, v] of Object.entries(col.fields)) {
+        if (k === oldFieldName || (oldFieldName === "id" && k === "_id")) {
+          rebuilt[nextKey] = def;
+        } else {
+          rebuilt[k] = v;
+        }
+      }
+      col.fields = rebuilt;
+    } else {
+      const actualKey =
+        oldFieldName === "id" && col.fields._id && !col.fields.id ? "_id" : nextKey;
+      col.fields[actualKey] = def;
+    }
+
+    if (def.unique) {
+      const indexes = col.indexes || [];
+      const hasIdx = indexes.some((idx) => nextKey in idx.fields);
+      if (!hasIdx) {
+        col.indexes = [...indexes, { fields: { [nextKey]: 1 }, unique: true }];
+      }
+    }
+    return JSON.stringify(doc, null, 2);
+  } catch {
+    return source;
+  }
+}
+
+export function deleteNosqlField(
+  source: string,
+  collectionName: string,
+  fieldName: string
+): string {
+  try {
+    const doc = JSON.parse(source) as NosqlSchemaDoc;
+    const col = doc.collections?.[collectionName];
+    if (!col?.fields) return source;
+    const actualKey =
+      fieldName === "id" && col.fields._id && !col.fields.id ? "_id" : fieldName;
+    delete col.fields[actualKey];
+    if (col.indexes) {
+      col.indexes = col.indexes.filter((idx) => !(actualKey in idx.fields));
+    }
+    return JSON.stringify(doc, null, 2);
+  } catch {
+    return source;
+  }
+}
+
+export function upsertNosqlRelation(
+  source: string,
+  fromCollection: string,
+  fromField: string,
+  relation: ">" | "<" | "-" | "<>",
+  toCollection: string,
+  toField: string,
+  refMode: "reference" | "embed" = relation === "-" ? "embed" : "reference"
+): string {
+  try {
+    const doc = JSON.parse(source) as NosqlSchemaDoc;
+    const col = doc.collections?.[fromCollection];
+    if (!col?.fields) return source;
+    const actualKey =
+      fromField === "id" && col.fields._id && !col.fields.id ? "_id" : fromField;
+    const existing = col.fields[actualKey] || { type: "objectId" };
+    const targetCol = toField === "id" ? "_id" : toField;
+    col.fields[actualKey] = {
+      ...existing,
+      ref: `${toCollection}.${targetCol}`,
+      refCardinality: relation,
+      refMode,
+    };
+    return JSON.stringify(doc, null, 2);
+  } catch {
+    return source;
+  }
+}
+
+export function deleteNosqlRelation(
+  source: string,
+  fromCollection: string,
+  fromField: string
+): string {
+  try {
+    const doc = JSON.parse(source) as NosqlSchemaDoc;
+    const col = doc.collections?.[fromCollection];
+    if (!col?.fields) return source;
+    const actualKey =
+      fromField === "id" && col.fields._id && !col.fields.id ? "_id" : fromField;
+    if (col.fields[actualKey]) {
+      const next = { ...col.fields[actualKey] };
+      delete next.ref;
+      delete next.refCardinality;
+      delete next.refMode;
+      col.fields[actualKey] = next;
+    }
+    return JSON.stringify(doc, null, 2);
+  } catch {
+    return source;
   }
 }

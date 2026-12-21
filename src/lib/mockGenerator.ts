@@ -243,6 +243,8 @@ export function generateMockData(
 
   // Enforce Foreign Key referential integrity across generated datasets
   for (const ref of schema.refs) {
+    // Skip logical many-to-many (<>) refs — junction tables enforce the real FKs
+    if (ref.relation === "<>") continue;
     // For ">", fromTable.fromColumn references toTable.toColumn.
     // For "<", toTable.toColumn references fromTable.fromColumn.
     // For "-" (1:1), treat fromTable as the dependent FK side by DBML convention (e.g. payments.order_id - orders.id).

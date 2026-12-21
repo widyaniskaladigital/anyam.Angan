@@ -392,6 +392,283 @@ export function renameDbmlTable(source: string, oldName: string, rawNewName: str
   return { dbml: next, newName };
 }
 
+export type RelationCardinality = ">" | "<" | "-" | "<>";
+
+export interface DbmlColumnEditorInput {
+  name: string;
+  baseType: string;
+  length?: string;
+  pk?: boolean;
+  increment?: boolean;
+  notNull?: boolean;
+  unique?: boolean;
+  defaultValue?: string;
+  note?: string;
+  fkEnabled?: boolean;
+  fkTable?: string;
+  fkColumn?: string;
+  fkRelation?: RelationCardinality;
+}
+
+export function formatDbmlColumnType(baseType: string, length?: string): string {
+  const bt = baseType.trim() || "varchar";
+  const cleanLen = (length || "").trim();
+  if (!cleanLen) {
+    // Keep types that already include parentheses
+    if (bt.includes("(")) return bt;
+    return bt;
+  }
+  const strippedBase = bt.replace(/\(.*\)$/, "").trim();
+  return `${strippedBase}(${cleanLen})`;
+}
+
+export function splitDbmlColumnType(rawType: string): { baseType: string; length: string } {
+  const m = rawType.trim().match(/^([a-zA-Z0-9_]+)\s*\(([^)]+)\)$/);
+  if (m) return { baseType: m[1], length: m[2].trim() };
+  return { baseType: rawType.trim(), length: "" };
+}
+
+export function formatRelationCardinality(
+  relation: RelationCardinality,
+  engine: "sql" | "nosql" = "sql",
+  refMode?: "reference" | "embed"
+): { short: string; label: string; routeNote: string } {
+  if (relation === "-") {
+    return engine === "nosql"
+      ? {
+          short: "1:1",
+          label: "One to One",
+          routeNote: refMode === "reference" ? "1:1 Ref" : "1:1 Embed",
+        }
+      : { short: "1:1", label: "One to One", routeNote: "FK Unique (1:1)" };
+  }
+  if (relation === "<>") {
+    return engine === "nosql"
+      ? { short: "N:M", label: "Many to Many", routeNote: "N:M Ref Array" }
+      : { short: "N:M", label: "Many to Many", routeNote: "Junction / Pivot" };
+  }
+  if (relation === "<") {
+    return engine === "nosql"
+      ? {
+          short: "1:N",
+          label: "One to Many",
+          routeNote: refMode === "embed" ? "1:N Embed Array" : "1:N Ref ($lookup)",
+        }
+      : { short: "1:N", label: "One to Many", routeNote: "1:N Parent → Child" };
+  }
+  return engine === "nosql"
+    ? {
+        short: "N:1",
+        label: "One to Many",
+        routeNote: refMode === "embed" ? "Embedded Doc" : "Ref → Parent ($lookup)",
+      }
+    : { short: "N:1", label: "One to Many", routeNote: "FK → Parent (1:N)" };
+}
+
+function buildDbmlColumnLine(input: DbmlColumnEditorInput): string {
+  const colName = sanitizeDbmlIdentifier(input.name);
+  const fullType = formatDbmlColumnType(input.baseType, input.length);
+  const opts: string[] = [];
+  if (input.pk) opts.push("pk");
+  if (input.pk && input.increment) opts.push("increment");
+  if (input.notNull && !input.pk) opts.push("not null");
+  if (input.unique && !input.pk) opts.push("unique");
+  if (input.defaultValue !== undefined && input.defaultValue.trim() !== "") {
+    const dv = input.defaultValue.trim();
+    const isFuncOrNum = /^(now\(\)|true|false|-?\d+(\.\d+)?)$/i.test(dv);
+    opts.push(`default: ${isFuncOrNum ? dv : `'${dv.replace(/'/g, "\\'")}'`}`);
+  }
+  if (input.note && input.note.trim() !== "") {
+    opts.push(`note: '${input.note.trim().replace(/'/g, "\\'")}'`);
+  }
+  const optStr = opts.length > 0 ? ` [${opts.join(", ")}]` : "";
+  return `  ${colName} ${fullType}${optStr}`;
+}
+
+function findTableBlockRange(lines: string[], tableName: string): { start: number; end: number } | null {
+  const safe = tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const startRe = new RegExp(`^\\s*Table\\s+${safe}(?:\\s+as\\s+\\w+)?\\s*\\{`, "i");
+  let start = -1;
+  let depth = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (start === -1) {
+      if (startRe.test(lines[i])) {
+        start = i;
+        depth = (lines[i].match(/\{/g) || []).length - (lines[i].match(/\}/g) || []).length;
+        if (depth <= 0) return { start, end: i };
+      }
+    } else {
+      depth += (lines[i].match(/\{/g) || []).length - (lines[i].match(/\}/g) || []).length;
+      if (depth <= 0) return { start, end: i };
+    }
+  }
+  return null;
+}
+
+export function upsertDbmlRef(
+  source: string,
+  fromTable: string,
+  fromColumn: string,
+  relation: RelationCardinality,
+  toTable: string,
+  toColumn: string
+): string {
+  const refLine = `Ref: ${fromTable}.${fromColumn} ${relation} ${toTable}.${toColumn}`;
+  const lines = source.split(/\r?\n/);
+  const safeFT = fromTable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const safeFC = fromColumn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const safeTT = toTable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const safeTC = toColumn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matchSamePair = new RegExp(
+    `^\\s*Ref(?:\\s+\\w+)?:\\s*(?:${safeFT}\\.${safeFC}\\s*[><-]{1,2}\\s*${safeTT}\\.${safeTC}|${safeTT}\\.${safeTC}\\s*[><-]{1,2}\\s*${safeFT}\\.${safeFC})\\s*$`,
+    "i"
+  );
+  const idx = lines.findIndex((l) => matchSamePair.test(l));
+  if (idx !== -1) {
+    lines[idx] = refLine;
+    return lines.join("\n");
+  }
+  return source.trimEnd() + "\n" + refLine + "\n";
+}
+
+export function deleteDbmlRef(
+  source: string,
+  fromTable: string,
+  fromColumn: string,
+  toTable?: string,
+  toColumn?: string
+): string {
+  const lines = source.split(/\r?\n/);
+  const safeFT = fromTable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const safeFC = fromColumn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const filtered = lines.filter((line) => {
+    if (!/^\s*Ref\b/i.test(line)) return true;
+    if (toTable && toColumn) {
+      const safeTT = toTable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const safeTC = toColumn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(
+        `(?:${safeFT}\\.${safeFC}\\s*[><-]{1,2}\\s*${safeTT}\\.${safeTC}|${safeTT}\\.${safeTC}\\s*[><-]{1,2}\\s*${safeFT}\\.${safeFC})`,
+        "i"
+      );
+      return !re.test(line);
+    }
+    const reAny = new RegExp(`\\b${safeFT}\\.${safeFC}\\b`, "i");
+    return !reAny.test(line);
+  });
+  return filtered.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+}
+
+export function addDbmlColumn(
+  source: string,
+  tableName: string,
+  input: DbmlColumnEditorInput
+): string {
+  const lines = source.split(/\r?\n/);
+  const range = findTableBlockRange(lines, tableName);
+  if (!range) return source;
+  const colName = sanitizeDbmlIdentifier(input.name);
+  const newLine = buildDbmlColumnLine({ ...input, name: colName });
+
+  // Prevent duplicate column name
+  const existsIdx = lines.findIndex(
+    (l, i) =>
+      i > range.start &&
+      i < range.end &&
+      new RegExp(`^\\s*${colName}\\s+`, "i").test(l)
+  );
+  if (existsIdx !== -1) {
+    lines[existsIdx] = newLine;
+  } else {
+    // Insert right before Indexes block or closing brace
+    let insertAt = range.end;
+    for (let i = range.start + 1; i < range.end; i++) {
+      if (/^\s*(indexes|note:)/i.test(lines[i])) {
+        insertAt = i;
+        break;
+      }
+    }
+    lines.splice(insertAt, 0, newLine);
+  }
+  let next = lines.join("\n");
+  if (input.fkEnabled && input.fkTable && input.fkColumn) {
+    next = upsertDbmlRef(
+      next,
+      tableName,
+      colName,
+      input.fkRelation || ">",
+      input.fkTable,
+      input.fkColumn
+    );
+  }
+  return next;
+}
+
+export function updateDbmlColumn(
+  source: string,
+  tableName: string,
+  oldColName: string,
+  input: DbmlColumnEditorInput
+): string {
+  const lines = source.split(/\r?\n/);
+  const range = findTableBlockRange(lines, tableName);
+  if (!range) return source;
+  const newColName = sanitizeDbmlIdentifier(input.name);
+  const safeOld = oldColName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const colIdx = lines.findIndex(
+    (l, i) =>
+      i > range.start &&
+      i < range.end &&
+      new RegExp(`^\\s*['"\`]?${safeOld}['"\`]?\\s+`, "i").test(l)
+  );
+  if (colIdx === -1) return addDbmlColumn(source, tableName, input);
+
+  lines[colIdx] = buildDbmlColumnLine({ ...input, name: newColName });
+  let next = lines.join("\n");
+
+  // Update standalone Ref lines if column renamed
+  if (newColName !== oldColName) {
+    const safeT = tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    next = next.replace(
+      new RegExp(`(\\bRef\\b[^\\n]*?\\b${safeT}\\.)${safeOld}(\\b)`, "gi"),
+      `$1${newColName}$2`
+    );
+  }
+
+  // Handle FK update / removal
+  next = deleteDbmlRef(next, tableName, newColName);
+  if (input.fkEnabled && input.fkTable && input.fkColumn) {
+    next = upsertDbmlRef(
+      next,
+      tableName,
+      newColName,
+      input.fkRelation || ">",
+      input.fkTable,
+      input.fkColumn
+    );
+  }
+  return next;
+}
+
+export function deleteDbmlColumn(
+  source: string,
+  tableName: string,
+  colName: string
+): string {
+  const lines = source.split(/\r?\n/);
+  const range = findTableBlockRange(lines, tableName);
+  if (!range) return source;
+  const safeCol = colName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const kept = lines.filter(
+    (l, i) =>
+      !(
+        i > range.start &&
+        i < range.end &&
+        new RegExp(`^\\s*['"\`]?${safeCol}['"\`]?\\s+`, "i").test(l)
+      )
+  );
+  return deleteDbmlRef(kept.join("\n"), tableName, colName);
+}
+
 function toSnakeCase(label: string): string {
   return label
     .toLowerCase()

@@ -3,6 +3,7 @@ import { parseDbml } from "./dbmlParser";
 import { createDefaultDbObjects } from "./dbObjects";
 import { generateMockData } from "./mockGenerator";
 import { dbmlToNosqlJson } from "./nosqlSchema";
+import { createComplexErpProject } from "./complexSeed";
 
 const CAFE_DBML = `// Skema Sistem Pemesanan Kafe & Inventaris
 Enum order_status {
@@ -616,5 +617,6 @@ export function createSeedProjects(): StudioProject[] {
     },
   };
 
-  return [cafeProject, clinicProject];
+  const erpProject = createComplexErpProject();
+  return [cafeProject, clinicProject, erpProject];
 }
