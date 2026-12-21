@@ -1,0 +1,1021 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Copy, FolderPlus, Pencil, Sparkles, Trash2 } from "lucide-react";
+import type {
+  BpmnDiagram,
+  BpmnDiagramItem,
+  BpmnEdge,
+  BpmnNode,
+  DatabaseEngine,
+  DbProgrammableObject,
+  GeneratedFile,
+  MockDatasets,
+  ProjectConfig,
+  StepId,
+  StudioProject,
+  UiComponent,
+  UiPage,
+} from "./types/studio";
+import { bpmnListToDbml, parseDbml } from "./lib/dbmlParser";
+import { createDefaultDbObjects } from "./lib/dbObjects";
+import {
+  coerceMockCellValue,
+  createBlankMockRow,
+  generateMockData,
+} from "./lib/mockGenerator";
+import { dbmlToNosqlJson, parseNosqlSchema } from "./lib/nosqlSchema";
+import { createSeedProjects } from "./lib/seedProjects";
+import { BpmnCanvas } from "./components/BpmnCanvas";
+import { DbmlStudio } from "./components/DbmlStudio";
+import { MockDataStudio } from "./components/MockDataStudio";
+import { VisualAppStudio } from "./components/VisualAppStudio";
+import { ProjectArchitectStudio } from "./components/ProjectArchitectStudio";
+import { AiAssistantDrawer } from "./components/AiAssistantDrawer";
+
+const STORAGE_KEY = "rangka_studio_projects_v1";
+
+const STEPS: Array<{ id: StepId; label: string }> = [
+  { id: "bpmn", label: "1. BPMN" },
+  { id: "dbml", label: "2. DBML" },
+  { id: "mock", label: "3. Mock Data" },
+  { id: "ui", label: "4. Visual App" },
+  { id: "project", label: "5. Proyek" },
+];
+
+function normalizeProject(p: StudioProject): StudioProject {
+  const parsedSql = parseDbml(p.dbml || "");
+  const bpmnDiagrams: BpmnDiagramItem[] =
+    Array.isArray(p.bpmnDiagrams) && p.bpmnDiagrams.length > 0
+      ? p.bpmnDiagrams
+      : [
+          {
+            id: `bpmn_${p.id}_main`,
+            name: "Alur Utama",
+            description: "Diagram BPMN utama proyek.",
+            diagram: p.bpmn,
+          },
+        ];
+  const activeBpmnId =
+    p.activeBpmnId && bpmnDiagrams.some((d) => d.id === p.activeBpmnId)
+      ? p.activeBpmnId
+      : bpmnDiagrams[0].id;
+  const activeDiag = bpmnDiagrams.find((d) => d.id === activeBpmnId)!.diagram;
+  const firstTable = parsedSql.tables[0]?.name || "orders";
+
+  return {
+    ...p,
+    bpmn: activeDiag,
+    bpmnDiagrams,
+    activeBpmnId,
+    dbEngine: p.dbEngine === "nosql" ? "nosql" : "sql",
+    nosqlSchema: p.nosqlSchema || dbmlToNosqlJson(parsedSql, p.name),
+    dbObjects:
+      Array.isArray(p.dbObjects) && p.dbObjects.length > 0
+        ? p.dbObjects
+        : [
+            ...createDefaultDbObjects(parsedSql, "sql"),
+            ...createDefaultDbObjects(parsedSql, "nosql"),
+          ],
+    lastQuerySql:
+      p.lastQuerySql || `SELECT * FROM ${firstTable} LIMIT 10;`,
+    lastQueryNosql:
+      p.lastQueryNosql || `db.${firstTable}.find({})`,
+    customFiles: Array.isArray(p.customFiles) ? p.customFiles : [],
+  };
+}
+
+function loadInitialProjects(): StudioProject[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as StudioProject[];
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0]?.bpmn) {
+        return parsed.map(normalizeProject);
+      }
+    }
+  } catch {
+    // Fallback to clean seeds
+  }
+  return createSeedProjects().map(normalizeProject);
+}
+
+export default function App() {
+  const [projects, setProjects] = useState<StudioProject[]>(loadInitialProjects);
+  const [activeProjectId, setActiveProjectId] = useState<string>(
+    () => loadInitialProjects()[0].id
+  );
+  const [step, setStep] = useState<StepId>("bpmn");
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiPresetPrompt, setAiPresetPrompt] = useState<string | undefined>(undefined);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectDesc, setNewProjectDesc] = useState("");
+
+  const [manageProjectOpen, setManageProjectOpen] = useState(false);
+  const [editProjName, setEditProjName] = useState("");
+  const [editProjDesc, setEditProjDesc] = useState("");
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+  }, [projects]);
+
+  // Close open modals cleanly on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNewProjectOpen(false);
+        setManageProjectOpen(false);
+        setAiOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => {
+      setNotice((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  };
+
+  const activeProject =
+    projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  const activeEngine: DatabaseEngine = activeProject.dbEngine || "sql";
+  const activeBpmnList = activeProject.bpmnDiagrams || [
+    { id: "main", name: "Alur Utama", diagram: activeProject.bpmn },
+  ];
+  const activeBpmnId =
+    activeProject.activeBpmnId &&
+    activeBpmnList.some((b) => b.id === activeProject.activeBpmnId)
+      ? activeProject.activeBpmnId
+      : activeBpmnList[0].id;
+  const activeBpmnDiagram =
+    activeBpmnList.find((b) => b.id === activeBpmnId)?.diagram ?? activeProject.bpmn;
+
+  const dbmlSchema = useMemo(
+    () =>
+      activeEngine === "nosql"
+        ? parseNosqlSchema(activeProject.nosqlSchema || "{}")
+        : parseDbml(activeProject.dbml),
+    [activeEngine, activeProject.dbml, activeProject.nosqlSchema]
+  );
+
+  const updateProject = (updater: (p: StudioProject) => StudioProject) => {
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === activeProject.id
+          ? { ...updater(p), updatedAt: new Date().toISOString() }
+          : p
+      )
+    );
+  };
+
+  const openAiWith = (preset?: string) => {
+    setAiPresetPrompt(preset);
+    setAiOpen(true);
+  };
+
+  const openManageProject = () => {
+    setEditProjName(activeProject.name);
+    setEditProjDesc(activeProject.description);
+    setManageProjectOpen(true);
+  };
+
+  const handleSaveProjectMeta = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = editProjName.trim();
+    if (!trimmed) return;
+    updateProject((p) => ({
+      ...p,
+      name: trimmed,
+      description: editProjDesc.trim(),
+    }));
+    setManageProjectOpen(false);
+    showNotice(`Proyek "${trimmed}" diperbarui.`);
+  };
+
+  const handleDuplicateProject = () => {
+    const copy: StudioProject = {
+      ...JSON.parse(JSON.stringify(activeProject)),
+      id: `proj_${Date.now().toString(36)}`,
+      name: `${activeProject.name} (Salinan)`,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [copy, ...prev]);
+    setActiveProjectId(copy.id);
+    setManageProjectOpen(false);
+    showNotice(`Proyek berhasil diduplikasi.`);
+  };
+
+  const handleDeleteProject = () => {
+    if (projects.length <= 1) return;
+    const remaining = projects.filter((p) => p.id !== activeProject.id);
+    setProjects(remaining);
+    setActiveProjectId(remaining[0].id);
+    setManageProjectOpen(false);
+    showNotice(`Proyek "${activeProject.name}" dihapus.`);
+  };
+
+  const handleCreateProject = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newProjectName.trim();
+    if (!name) return;
+    const starterDbml = `Table users {\n  id int [pk, increment]\n  full_name varchar(120) [not null]\n  email varchar(160) [unique, not null]\n}\n\nTable records {\n  id int [pk, increment]\n  user_id int [not null]\n  title varchar(160) [not null]\n  status varchar(32) [default: 'draft']\n  created_at timestamp [default: 'now()']\n}\n\nRef: records.user_id > users.id\n`;
+    const schema = parseDbml(starterDbml);
+    const created: StudioProject = {
+      id: `proj_${Date.now().toString(36)}`,
+      name,
+      description: newProjectDesc.trim() || "Proyek sistem bisnis baru.",
+      updatedAt: new Date().toISOString(),
+      bpmn: {
+        lanes: ["Pengguna", "Sistem"],
+        nodes: [
+          { id: "n1", type: "start", label: "Mulai", lane: "Pengguna", x: 90, y: 78 },
+          { id: "n2", type: "task", label: "Input Data", lane: "Pengguna", x: 220, y: 70 },
+          { id: "n3", type: "service", label: "Simpan & Validasi", lane: "Sistem", x: 420, y: 218 },
+          { id: "n4", type: "datastore", label: "DB Records", lane: "Sistem", x: 630, y: 218 },
+          { id: "n5", type: "end", label: "Selesai", lane: "Pengguna", x: 820, y: 78 },
+        ],
+        edges: [
+          { id: "e1", from: "n1", to: "n2" },
+          { id: "e2", from: "n2", to: "n3", label: "Kirim" },
+          { id: "e3", from: "n3", to: "n4" },
+          { id: "e4", from: "n4", to: "n5", label: "OK" },
+        ],
+      },
+      dbml: starterDbml,
+      erdPositions: {
+        users: { x: 40, y: 40 },
+        records: { x: 340, y: 40 },
+      },
+      mockSettings: { rowCount: 6, locale: "id", seed: Date.now() % 9999 },
+      mockData: generateMockData(schema, { rowCount: 6, locale: "id", seed: 77 }),
+      uiPages: [
+        {
+          id: "p_home",
+          name: "Halaman Utama",
+          route: "/",
+          components: [
+            { id: "c1", type: "navbar", title: name, subtitle: "Beranda · Data", width: "full", visible: true },
+            { id: "c2", type: "stats", title: "Ringkasan", tableBinding: "records", width: "full", visible: true },
+            { id: "c3", type: "table", title: "Daftar Records", tableBinding: "records", width: "full", visible: true },
+          ],
+        },
+      ],
+      projectConfig: {
+        platform: "web-fullstack",
+        folderPattern: "feature-based",
+        testing: ["unit", "integration"],
+        coverageTarget: 80,
+        security: ["jwt", "validation", "env-vault"],
+        gitFlow: "github-flow",
+        cicd: "github-actions",
+        commitConvention: "conventional",
+        versionScheme: "semver",
+      },
+      customFiles: [],
+    };
+    setProjects((prev) => [created, ...prev]);
+    setActiveProjectId(created.id);
+    setStep("bpmn");
+    setNewProjectName("");
+    setNewProjectDesc("");
+    setNewProjectOpen(false);
+    showNotice(`Proyek "${name}" berhasil dibuat.`);
+  };
+
+  // Sync missing tables into mockData when navigating to Mock Data tab
+  const goToStep = (target: StepId) => {
+    if (target === "mock") {
+      const missingTables = dbmlSchema.tables.filter(
+        (t) => !(t.name in activeProject.mockData)
+      );
+      if (missingTables.length > 0) {
+        const fresh = generateMockData(dbmlSchema, activeProject.mockSettings);
+        const merged: MockDatasets = {};
+        for (const t of dbmlSchema.tables) {
+          merged[t.name] = activeProject.mockData[t.name] ?? fresh[t.name] ?? [];
+        }
+        updateProject((p) => ({ ...p, mockData: merged }));
+      }
+    }
+    setStep(target);
+  };
+
+  const handleSyncDbmlFromBpmn = () => {
+    const generated = bpmnListToDbml(activeBpmnList, activeProject.name);
+    const parsed = parseDbml(generated);
+    const generatedNosql = dbmlToNosqlJson(parsed, activeProject.name);
+    const refreshedMock = generateMockData(parsed, activeProject.mockSettings);
+    updateProject((p) => ({
+      ...p,
+      dbml: generated,
+      nosqlSchema: generatedNosql,
+      mockData: refreshedMock,
+    }));
+    setStep("dbml");
+    showNotice(
+      `Skema (${parsed.tables.length} entitas) disinkronkan dari ${activeBpmnList.length} diagram BPMN.`
+    );
+  };
+
+  const handleSelectBpmnDiagram = (id: string) => {
+    const found = activeBpmnList.find((b) => b.id === id);
+    if (!found) return;
+    updateProject((p) => ({ ...p, activeBpmnId: id, bpmn: found.diagram }));
+  };
+
+  const handleAddBpmnDiagram = (name: string) => {
+    const newId = `bpmn_${Date.now().toString(36)}`;
+    const starter: BpmnDiagram = {
+      lanes: ["Pengguna", "Sistem"],
+      nodes: [
+        { id: "n1", type: "start", label: "Mulai", lane: "Pengguna", x: 80, y: 78 },
+        { id: "n2", type: "task", label: name, lane: "Pengguna", x: 210, y: 70 },
+        { id: "n3", type: "service", label: "Proses Otomatis", lane: "Sistem", x: 430, y: 218 },
+        { id: "n4", type: "end", label: "Selesai", lane: "Pengguna", x: 700, y: 78 },
+      ],
+      edges: [
+        { id: "e1", from: "n1", to: "n2" },
+        { id: "e2", from: "n2", to: "n3", label: "Kirim" },
+        { id: "e3", from: "n3", to: "n4", label: "OK" },
+      ],
+    };
+    const item: BpmnDiagramItem = { id: newId, name, diagram: starter };
+    updateProject((p) => ({
+      ...p,
+      bpmnDiagrams: [...activeBpmnList, item],
+      activeBpmnId: newId,
+      bpmn: starter,
+    }));
+    showNotice(`Diagram BPMN "${name}" ditambahkan.`);
+  };
+
+  const handleRenameBpmnDiagram = (id: string, name: string) => {
+    updateProject((p) => ({
+      ...p,
+      bpmnDiagrams: activeBpmnList.map((b) => (b.id === id ? { ...b, name } : b)),
+    }));
+  };
+
+  const handleDuplicateBpmnDiagram = (id: string) => {
+    const src = activeBpmnList.find((b) => b.id === id);
+    if (!src) return;
+    const newId = `bpmn_${Date.now().toString(36)}`;
+    const copy: BpmnDiagramItem = {
+      id: newId,
+      name: `${src.name} (Salinan)`,
+      description: src.description,
+      diagram: JSON.parse(JSON.stringify(src.diagram)) as BpmnDiagram,
+    };
+    updateProject((p) => ({
+      ...p,
+      bpmnDiagrams: [...activeBpmnList, copy],
+      activeBpmnId: newId,
+      bpmn: copy.diagram,
+    }));
+  };
+
+  const handleDeleteBpmnDiagram = (id: string) => {
+    if (activeBpmnList.length <= 1) return;
+    const remaining = activeBpmnList.filter((b) => b.id !== id);
+    const nextActive = remaining[0];
+    updateProject((p) => ({
+      ...p,
+      bpmnDiagrams: remaining,
+      activeBpmnId: nextActive.id,
+      bpmn: nextActive.diagram,
+    }));
+  };
+
+  const handleUpdateActiveBpmn = (next: BpmnDiagram) => {
+    updateProject((p) => ({
+      ...p,
+      bpmn: next,
+      bpmnDiagrams: activeBpmnList.map((b) =>
+        b.id === activeBpmnId ? { ...b, diagram: next } : b
+      ),
+    }));
+  };
+
+  const handleChangeEngine = (nextEngine: DatabaseEngine) => {
+    updateProject((p) => {
+      let nextNosql = p.nosqlSchema;
+      if (nextEngine === "nosql" && (!nextNosql || nextNosql === "{}")) {
+        nextNosql = dbmlToNosqlJson(parseDbml(p.dbml), p.name);
+      }
+      return { ...p, dbEngine: nextEngine, nosqlSchema: nextNosql };
+    });
+    showNotice(`Mode database dialihkan ke ${nextEngine.toUpperCase()}.`);
+  };
+
+  const handleAddLiveRow = (
+    table: string,
+    row: Record<string, string | number | boolean | null>
+  ) => {
+    updateProject((p) => ({
+      ...p,
+      mockData: {
+        ...p.mockData,
+        [table]: [...(p.mockData[table] || []), row],
+      },
+    }));
+  };
+
+  const handleNextToMock = () => {
+    const refreshed = generateMockData(dbmlSchema, activeProject.mockSettings);
+    updateProject((p) => ({ ...p, mockData: refreshed }));
+    setStep("mock");
+    showNotice("Data mockup disinkronkan dengan skema DBML terbaru.");
+  };
+
+  const handleRegenerateMock = (override?: {
+    rowCount?: number;
+    locale?: "id" | "global";
+    seed?: number;
+  }) => {
+    const nextSettings = {
+      ...activeProject.mockSettings,
+      ...override,
+    };
+    const nextData = generateMockData(dbmlSchema, nextSettings);
+    updateProject((p) => ({
+      ...p,
+      mockSettings: nextSettings,
+      mockData: nextData,
+    }));
+  };
+
+  const handleUpdateMockCell = (
+    table: string,
+    rowIndex: number,
+    col: string,
+    value: string,
+    colType?: string
+  ) => {
+    const coerced = coerceMockCellValue(value, colType);
+    updateProject((p) => {
+      const existing = p.mockData[table] || [];
+      const nextRows = existing.map((row, idx) =>
+        idx === rowIndex ? { ...row, [col]: coerced } : row
+      );
+      return { ...p, mockData: { ...p.mockData, [table]: nextRows } };
+    });
+  };
+
+  const handleAddMockRow = (table: string) => {
+    const tSchema = dbmlSchema.tables.find((t) => t.name === table);
+    const cols = tSchema?.columns ?? [];
+    updateProject((p) => {
+      const existing = p.mockData[table] || [];
+      const newRow = createBlankMockRow(cols, existing);
+      return {
+        ...p,
+        mockData: { ...p.mockData, [table]: [...existing, newRow] },
+      };
+    });
+  };
+
+  const handleDeleteMockRow = (table: string, rowIndex: number) => {
+    updateProject((p) => {
+      const existing = p.mockData[table] || [];
+      return {
+        ...p,
+        mockData: {
+          ...p.mockData,
+          [table]: existing.filter((_, idx) => idx !== rowIndex),
+        },
+      };
+    });
+  };
+
+  const handleClearMockTable = (table: string) => {
+    updateProject((p) => ({
+      ...p,
+      mockData: { ...p.mockData, [table]: [] },
+    }));
+    showNotice(`Baris tabel "${table}" dikosongkan.`);
+  };
+
+  const projectContext = useMemo(() => {
+    return JSON.stringify(
+      {
+        projectName: activeProject.name,
+        description: activeProject.description,
+        activeStep: step,
+        dbEngine: activeEngine,
+        bpmnDiagrams: activeBpmnList.map((b) => ({
+          name: b.name,
+          nodes: b.diagram.nodes.length,
+        })),
+        lanes: activeBpmnDiagram.lanes,
+        bpmnNodes: activeBpmnDiagram.nodes.map((n) => ({
+          id: n.id,
+          type: n.type,
+          label: n.label,
+          lane: n.lane,
+        })),
+        dbml: activeProject.dbml,
+        nosqlSchema: activeEngine === "nosql" ? activeProject.nosqlSchema : undefined,
+        dbObjects: (activeProject.dbObjects || [])
+          .filter((o) => o.engine === activeEngine)
+          .map((o) => `${o.type}:${o.name}`),
+        uiPages: activeProject.uiPages.map((p) => ({
+          name: p.name,
+          route: p.route,
+          components: p.components.length,
+        })),
+        projectConfig: activeProject.projectConfig,
+      },
+      null,
+      2
+    );
+  }, [activeProject, activeEngine, activeBpmnList, activeBpmnDiagram, step]);
+
+  const handleApplyStructured = (
+    targetStep: StepId,
+    data: Record<string, unknown>
+  ): string | null => {
+    if (targetStep === "bpmn" && Array.isArray(data.nodes)) {
+      const nodes = data.nodes as BpmnNode[];
+      const edges = Array.isArray(data.edges) ? (data.edges as BpmnEdge[]) : [];
+      const lanes = Array.from(new Set(nodes.map((n) => n.lane || "Utama")));
+      const nextDiag: BpmnDiagram = {
+        lanes: lanes.length > 0 ? lanes : activeBpmnDiagram.lanes,
+        nodes,
+        edges,
+      };
+      updateProject((p) => ({
+        ...p,
+        bpmn: nextDiag,
+        bpmnDiagrams: activeBpmnList.map((b) =>
+          b.id === activeBpmnId ? { ...b, diagram: nextDiag } : b
+        ),
+      }));
+      showNotice("Diagram BPMN diperbarui oleh AI.");
+      return null;
+    }
+
+    if (targetStep === "dbml" && typeof data.dbml === "string") {
+      const parsed = parseDbml(data.dbml);
+      updateProject((p) => ({
+        ...p,
+        dbml: data.dbml as string,
+        nosqlSchema: dbmlToNosqlJson(parsed, p.name),
+        mockData: generateMockData(parsed, p.mockSettings),
+      }));
+      showNotice("Skema DBML & NoSQL diperbarui oleh AI.");
+      return null;
+    }
+
+    if (
+      targetStep === "mock" &&
+      data.datasets &&
+      typeof data.datasets === "object"
+    ) {
+      updateProject((p) => ({
+        ...p,
+        mockData: { ...p.mockData, ...(data.datasets as MockDatasets) },
+      }));
+      showNotice("Data mockup diperbarui oleh AI.");
+      return null;
+    }
+
+    if (targetStep === "ui" && Array.isArray(data.components)) {
+      const nextPage: UiPage = {
+        id: `ai_page_${Date.now().toString(36)}`,
+        name: typeof data.pageName === "string" ? data.pageName : "Halaman AI",
+        route: "/ai-layout",
+        components: data.components as UiComponent[],
+      };
+      updateProject((p) => ({
+        ...p,
+        uiPages: [nextPage, ...p.uiPages],
+      }));
+      showNotice(`Halaman "${nextPage.name}" ditambahkan oleh AI.`);
+      return null;
+    }
+
+    if (targetStep === "project" && data.config && typeof data.config === "object") {
+      updateProject((p) => ({
+        ...p,
+        projectConfig: {
+          ...p.projectConfig,
+          ...(data.config as Partial<ProjectConfig>),
+        },
+      }));
+      showNotice("Konfigurasi arsitektur proyek diterapkan oleh AI.");
+      return null;
+    }
+
+    return "Format JSON dari AI belum sesuai dengan skema tahap ini. Coba ulangi prompt dengan lebih spesifik.";
+  };
+
+  return (
+    <div className="h-screen flex flex-col bg-[#F7F8FA] overflow-hidden">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="h-14 shrink-0 px-5 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-8">
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            goToStep("bpmn");
+          }}
+          className="text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
+          style={{ fontFamily: "var(--font-display)" }}
+        >
+          Rangka
+        </a>
+
+        <nav
+          aria-label="Tahap Perancangan Sistem"
+          className="hidden md:flex items-center gap-6 h-full"
+        >
+          {STEPS.map((s) => {
+            const active = step === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => goToStep(s.id)}
+                className={`h-full px-1 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? "border-[#2563EB] text-[#0F172A]"
+                    : "border-transparent text-[#64748B] hover:text-[#0F172A]"
+                }`}
+              >
+                {s.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={() => openAiWith()}
+            className="h-9 px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Asisten AI</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Step Nav */}
+      <nav
+        aria-label="Navigasi Tahap Mobile"
+        className="md:hidden h-10 shrink-0 px-3 border-b border-[#E2E8F0] bg-white flex items-center gap-2 overflow-x-auto"
+      >
+        {STEPS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => goToStep(s.id)}
+            className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+              step === s.id
+                ? "bg-[#EFF6FF] text-[#1D4ED8]"
+                : "text-[#64748B]"
+            }`}
+          >
+            {s.label}
+          </button>
+        ))}
+      </nav>
+
+      {/* Workspace Context Bar with Project Management */}
+      <div className="h-11 shrink-0 px-5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <select
+            aria-label="Pilih proyek aktif"
+            value={activeProject.id}
+            onChange={(e) => setActiveProjectId(e.target.value)}
+            className="h-7 px-2 text-xs font-semibold text-[#0F172A] bg-white border border-[#E2E8F0] rounded-md max-w-[240px] truncate"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={openManageProject}
+            aria-label="Kelola atau ubah proyek aktif"
+            className="h-7 px-2 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#475569] flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Pencil className="w-3 h-3" />
+            <span className="hidden sm:inline">Kelola</span>
+          </button>
+
+          <span className="hidden lg:inline text-xs text-[#64748B] truncate max-w-[360px] ml-1">
+            {activeProject.description}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {notice && (
+            <span className="text-xs font-medium text-[#15803D] hidden sm:inline whitespace-nowrap">
+              {notice}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setNewProjectOpen(true)}
+            className="h-7 px-2.5 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span>Proyek Baru</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Active Stage */}
+      <main className="flex-1 min-h-0 overflow-hidden">
+        {step === "bpmn" && (
+          <BpmnCanvas
+            projectKey={activeProject.id}
+            diagrams={activeBpmnList}
+            activeDiagramId={activeBpmnId}
+            diagram={activeBpmnDiagram}
+            onSelectDiagram={handleSelectBpmnDiagram}
+            onAddDiagram={handleAddBpmnDiagram}
+            onRenameDiagram={handleRenameBpmnDiagram}
+            onDuplicateDiagram={handleDuplicateBpmnDiagram}
+            onDeleteDiagram={handleDeleteBpmnDiagram}
+            onChange={handleUpdateActiveBpmn}
+            onGenerateDbml={handleSyncDbmlFromBpmn}
+            onOpenAi={openAiWith}
+          />
+        )}
+
+        {step === "dbml" && (
+          <DbmlStudio
+            engine={activeEngine}
+            dbml={activeProject.dbml}
+            nosqlSchema={activeProject.nosqlSchema || "{}"}
+            dbObjects={activeProject.dbObjects || []}
+            erdPositions={activeProject.erdPositions}
+            onChangeEngine={handleChangeEngine}
+            onChangeDbml={(nextDbml) =>
+              updateProject((p) => ({ ...p, dbml: nextDbml }))
+            }
+            onChangeNosqlSchema={(nextNosql) =>
+              updateProject((p) => ({ ...p, nosqlSchema: nextNosql }))
+            }
+            onChangePositions={(nextPos) =>
+              updateProject((p) => ({ ...p, erdPositions: nextPos }))
+            }
+            onSyncFromBpmn={handleSyncDbmlFromBpmn}
+            onNextToMock={handleNextToMock}
+            onOpenAi={openAiWith}
+          />
+        )}
+
+        {step === "mock" && (
+          <MockDataStudio
+            engine={activeEngine}
+            schema={dbmlSchema}
+            datasets={activeProject.mockData}
+            dbObjects={activeProject.dbObjects || []}
+            lastQuerySql={activeProject.lastQuerySql || ""}
+            lastQueryNosql={activeProject.lastQueryNosql || ""}
+            settings={activeProject.mockSettings}
+            onUpdateSettings={(next) =>
+              updateProject((p) => ({ ...p, mockSettings: next }))
+            }
+            onRegenerate={handleRegenerateMock}
+            onReplaceDatasets={(nextData) =>
+              updateProject((p) => ({ ...p, mockData: nextData }))
+            }
+            onUpdateCell={handleUpdateMockCell}
+            onAddRow={handleAddMockRow}
+            onDeleteRow={handleDeleteMockRow}
+            onClearTable={handleClearMockTable}
+            onChangeDbObjects={(nextObjs: DbProgrammableObject[]) =>
+              updateProject((p) => ({ ...p, dbObjects: nextObjs }))
+            }
+            onChangeQuerySql={(q) =>
+              updateProject((p) => ({ ...p, lastQuerySql: q }))
+            }
+            onChangeQueryNosql={(q) =>
+              updateProject((p) => ({ ...p, lastQueryNosql: q }))
+            }
+            onNextToUi={() => goToStep("ui")}
+            onOpenAi={openAiWith}
+          />
+        )}
+
+        {step === "ui" && (
+          <VisualAppStudio
+            pages={activeProject.uiPages}
+            schema={dbmlSchema}
+            mockData={activeProject.mockData}
+            onChangePages={(nextPages) =>
+              updateProject((p) => ({ ...p, uiPages: nextPages }))
+            }
+            onAddLiveRow={handleAddLiveRow}
+            onNextToProject={() => goToStep("project")}
+            onOpenAi={openAiWith}
+          />
+        )}
+
+        {step === "project" && (
+          <ProjectArchitectStudio
+            project={activeProject}
+            schema={dbmlSchema}
+            onChangeConfig={(nextCfg) =>
+              updateProject((p) => ({ ...p, projectConfig: nextCfg }))
+            }
+            onChangeCustomFiles={(nextFiles: GeneratedFile[]) =>
+              updateProject((p) => ({ ...p, customFiles: nextFiles }))
+            }
+            onOpenAi={openAiWith}
+          />
+        )}
+      </main>
+
+      {/* AI Copilot Slide-Over */}
+      <AiAssistantDrawer
+        open={aiOpen}
+        step={step}
+        initialPrompt={aiPresetPrompt}
+        projectContext={projectContext}
+        onClose={() => setAiOpen(false)}
+        onApplyStructured={handleApplyStructured}
+      />
+
+      {/* Manage Active Project Modal (Rename, Edit Desc, Duplicate, Delete) */}
+      {manageProjectOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Kelola Proyek Aktif"
+          className="fixed inset-0 z-50 bg-[#0F172A]/40 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSaveProjectMeta}
+            className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-semibold text-[#0F172A]">
+                Kelola Proyek
+              </h2>
+              <p className="text-xs text-[#64748B] mt-1">
+                Ubah nama, deskripsi, duplikasi, atau hapus proyek ini.
+              </p>
+            </div>
+            <div>
+              <label
+                htmlFor="edit-proj-name"
+                className="block text-xs font-medium text-[#334155] mb-1"
+              >
+                Nama Proyek
+              </label>
+              <input
+                id="edit-proj-name"
+                type="text"
+                required
+                value={editProjName}
+                onChange={(e) => setEditProjName(e.target.value)}
+                className="w-full h-9 px-3 text-sm rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="edit-proj-desc"
+                className="block text-xs font-medium text-[#334155] mb-1"
+              >
+                Deskripsi
+              </label>
+              <textarea
+                id="edit-proj-desc"
+                rows={2}
+                value={editProjDesc}
+                onChange={(e) => setEditProjDesc(e.target.value)}
+                className="w-full p-2.5 text-xs rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
+              />
+            </div>
+
+            <div className="pt-2 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDuplicateProject}
+                  className="h-8 px-3 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Duplikat</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={projects.length <= 1}
+                  onClick={handleDeleteProject}
+                  className="h-8 px-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-medium text-[#DC2626] flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setManageProjectOpen(false)}
+                  className="h-8 px-3 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#475569] hover:bg-[#F8FAFC]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium"
+                >
+                  Simpan
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* New Project Modal */}
+      {newProjectOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Buat Proyek Baru"
+          className="fixed inset-0 z-50 bg-[#0F172A]/40 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleCreateProject}
+            className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-md p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-semibold text-[#0F172A]">
+                Buat Proyek Sistem Baru
+              </h2>
+              <p className="text-xs text-[#64748B] mt-1">
+                Mulai dari alur BPMN lalu lanjutkan ke DBML, Mock Data, UI, dan
+                arsitektur proyek.
+              </p>
+            </div>
+            <div>
+              <label
+                htmlFor="new-proj-name"
+                className="block text-xs font-medium text-[#334155] mb-1"
+              >
+                Nama Proyek
+              </label>
+              <input
+                id="new-proj-name"
+                type="text"
+                required
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                placeholder="Contoh: Aplikasi Reservasi Hotel"
+                className="w-full h-9 px-3 text-sm rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="new-proj-desc"
+                className="block text-xs font-medium text-[#334155] mb-1"
+              >
+                Deskripsi Singkat
+              </label>
+              <textarea
+                id="new-proj-desc"
+                rows={2}
+                value={newProjectDesc}
+                onChange={(e) => setNewProjectDesc(e.target.value)}
+                placeholder="Ringkasan alur bisnis utama yang ingin dibangun..."
+                className="w-full p-2.5 text-xs rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setNewProjectOpen(false)}
+                className="h-9 px-4 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#475569] hover:bg-[#F8FAFC]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium"
+              >
+                Buat Proyek
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

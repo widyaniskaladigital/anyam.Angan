@@ -1,0 +1,240 @@
+export type StepId = "bpmn" | "dbml" | "mock" | "ui" | "project";
+
+export type DatabaseEngine = "sql" | "nosql";
+
+export type BpmnNodeType =
+  | "start"
+  | "end"
+  | "task"
+  | "service"
+  | "gateway"
+  | "datastore"
+  | "note";
+
+export interface BpmnNode {
+  id: string;
+  type: BpmnNodeType;
+  label: string;
+  lane: string;
+  x: number;
+  y: number;
+  description?: string;
+}
+
+export interface BpmnEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface BpmnDiagram {
+  lanes: string[];
+  nodes: BpmnNode[];
+  edges: BpmnEdge[];
+}
+
+export interface BpmnDiagramItem {
+  id: string;
+  name: string;
+  description?: string;
+  diagram: BpmnDiagram;
+}
+
+export interface DbmlColumn {
+  name: string;
+  type: string;
+  pk?: boolean;
+  increment?: boolean;
+  notNull?: boolean;
+  unique?: boolean;
+  defaultValue?: string;
+  note?: string;
+  inlineRef?: {
+    relation: ">" | "<" | "-" | "<>";
+    targetTable: string;
+    targetColumn: string;
+  };
+}
+
+export interface DbmlTable {
+  name: string;
+  alias?: string;
+  columns: DbmlColumn[];
+  note?: string;
+}
+
+export interface DbmlRef {
+  id: string;
+  fromTable: string;
+  fromColumn: string;
+  relation: ">" | "<" | "-" | "<>";
+  toTable: string;
+  toColumn: string;
+}
+
+export interface DbmlEnum {
+  name: string;
+  values: string[];
+}
+
+export interface DbmlParseError {
+  line: number;
+  message: string;
+}
+
+export interface DbmlSchema {
+  tables: DbmlTable[];
+  refs: DbmlRef[];
+  enums: DbmlEnum[];
+  errors: DbmlParseError[];
+}
+
+export type DbObjectType = "view" | "function" | "procedure" | "trigger";
+
+export interface DbProgrammableObject {
+  id: string;
+  name: string;
+  type: DbObjectType;
+  engine: DatabaseEngine;
+  targetTable?: string;
+  description: string;
+  code: string;
+  updatedAt: string;
+}
+
+export type MockRow = Record<string, string | number | boolean | null>;
+export type MockDatasets = Record<string, MockRow[]>;
+
+export type UiComponentType =
+  | "navbar"
+  | "hero"
+  | "stats"
+  | "table"
+  | "form"
+  | "card_grid"
+  | "chart"
+  | "search"
+  | "button"
+  | "empty";
+
+export type UiActionType =
+  | "none"
+  | "navigate"
+  | "submit_form"
+  | "run_query"
+  | "open_modal";
+
+export interface UiComponent {
+  id: string;
+  type: UiComponentType;
+  title: string;
+  subtitle?: string;
+  tableBinding?: string;
+  width: "full" | "half" | "third";
+  accent?: string;
+  padding?: "sm" | "md" | "lg";
+  visible: boolean;
+  actionType?: UiActionType;
+  actionTarget?: string;
+  customClass?: string;
+}
+
+export interface UiPage {
+  id: string;
+  name: string;
+  route: string;
+  components: UiComponent[];
+  customCode?: string;
+}
+
+export type PlatformFocus =
+  | "web-fullstack"
+  | "web-spa"
+  | "mobile-flutter"
+  | "mobile-rn"
+  | "backend-api"
+  | "monorepo";
+
+export type FolderPattern =
+  | "feature-based"
+  | "clean-architecture"
+  | "layered-mvc"
+  | "ddd"
+  | "atomic";
+
+export type TestingOption =
+  | "unit"
+  | "integration"
+  | "e2e"
+  | "db-migration"
+  | "load";
+
+export type SecurityOption =
+  | "jwt"
+  | "rbac"
+  | "rate-limit"
+  | "validation"
+  | "owasp"
+  | "cors"
+  | "env-vault";
+
+export type GitFlowOption = "trunk-based" | "github-flow" | "git-flow";
+export type CicdOption =
+  | "github-actions"
+  | "gitlab-ci"
+  | "docker-compose"
+  | "cloud-run";
+
+export interface ProjectConfig {
+  platform: PlatformFocus;
+  folderPattern: FolderPattern;
+  testing: TestingOption[];
+  coverageTarget: number;
+  security: SecurityOption[];
+  gitFlow: GitFlowOption;
+  cicd: CicdOption;
+  commitConvention: "conventional" | "freeform";
+  versionScheme: "semver" | "calver";
+}
+
+export interface GeneratedFile {
+  path: string;
+  content: string;
+  language: string;
+}
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  description: string;
+  updatedAt: string;
+  bpmn: BpmnDiagram;
+  bpmnDiagrams?: BpmnDiagramItem[];
+  activeBpmnId?: string;
+  dbEngine?: DatabaseEngine;
+  dbml: string;
+  nosqlSchema?: string;
+  dbObjects?: DbProgrammableObject[];
+  lastQuerySql?: string;
+  lastQueryNosql?: string;
+  erdPositions: Record<string, { x: number; y: number }>;
+  mockSettings: {
+    rowCount: number;
+    locale: "id" | "global";
+    seed: number;
+  };
+  mockData: MockDatasets;
+  uiPages: UiPage[];
+  projectConfig: ProjectConfig;
+  customFiles?: GeneratedFile[];
+}
+
+export interface AiStatus {
+  geminiConfigured: boolean;
+  openaiConfigured: boolean;
+  openaiModel: string;
+  openaiBaseHost: string | null;
+  defaultProvider: "gemini";
+  defaultGeminiModel: string;
+}

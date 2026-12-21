@@ -1,0 +1,6 @@
+{
+  "name": "Rangka",
+  "description": "Ruang kerja arsitektur sistem bisnis end-to-end: dari BPMN, skema DBML, data mockup, visual UI, hingga struktur folder proyek dengan bantuan AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
