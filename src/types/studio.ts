@@ -20,16 +20,27 @@ export type BpmnNodeType =
 
 export type DbActionOp = "READ" | "CREATE" | "UPDATE" | "DELETE" | "QUERY";
 
+export type BpmnErrorStrategy = "retry" | "rollback" | "escalate" | "notify" | "skip";
+
 export interface BpmnReusableComponent {
   id: string;
   name: string;
-  category: "db" | "auth" | "notification" | "custom";
+  category: "db" | "auth" | "notification" | "finance" | "logistics" | "custom";
   nodeType: BpmnNodeType;
   dbOperation?: DbActionOp;
   targetTable?: string;
   linkedDiagramId?: string;
   queryTemplate?: string;
   description?: string;
+  actorRole?: string;
+  slaDuration?: string;
+  apiEndpoint?: string;
+  payloadSchema?: string;
+  errorHandling?: BpmnErrorStrategy;
+  targetUiRoute?: string;
+  storyNarration?: string;
+  pauseAfterMs?: number;
+  tags?: string[];
 }
 
 export interface BpmnNode {
@@ -46,6 +57,15 @@ export interface BpmnNode {
   targetTable?: string;
   queryTemplate?: string;
   linkTargetNodeId?: string;
+  actorRole?: string;
+  slaDuration?: string;
+  apiEndpoint?: string;
+  payloadSchema?: string;
+  errorHandling?: BpmnErrorStrategy;
+  targetUiRoute?: string;
+  storyNarration?: string;
+  pauseAfterMs?: number;
+  tags?: string[];
 }
 
 export interface BpmnEdge {
@@ -64,8 +84,37 @@ export interface BpmnDiagram {
 export interface BpmnDiagramItem {
   id: string;
   name: string;
+  domain?: string;
+  code?: string;
   description?: string;
   diagram: BpmnDiagram;
+}
+
+export interface BpmnTourStep {
+  key: string;
+  stepIndex: number;
+  depth: number;
+  diagramId: string;
+  diagramName: string;
+  diagramDomain?: string;
+  nodeId: string;
+  nodeType: BpmnNodeType;
+  label: string;
+  lane: string;
+  actorRole?: string;
+  slaDuration?: string;
+  dbOperation?: DbActionOp;
+  targetTable?: string;
+  apiEndpoint?: string;
+  errorHandling?: BpmnErrorStrategy;
+  queryTemplate?: string;
+  targetUiRoute?: string;
+  linkedDiagramId?: string;
+  linkedDiagramName?: string;
+  incomingLabel?: string;
+  narration: string;
+  pauseAfterMs: number;
+  isCircular?: boolean;
 }
 
 export interface DbmlColumn {

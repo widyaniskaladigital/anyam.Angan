@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Copy, FolderPlus, Pencil, Sparkles, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Copy, FolderPlus, Pencil, PlayCircle, Sparkles, Trash2 } from "lucide-react";
 import type {
   BpmnDiagram,
   BpmnDiagramItem,
@@ -26,15 +26,23 @@ import {
 } from "./lib/mockGenerator";
 import { dbmlToNosqlJson, parseNosqlSchema } from "./lib/nosqlSchema";
 import { createSeedProjects } from "./lib/seedProjects";
-import { createComplexErpProject, ERP_PROJECT_ID } from "./lib/complexSeed";
+import { ENTERPRISE_PROJECT_ID } from "./lib/enterpriseSeed";
 import { BpmnCanvas } from "./components/BpmnCanvas";
 import { DbmlStudio } from "./components/DbmlStudio";
 import { MockDataStudio } from "./components/MockDataStudio";
 import { VisualAppStudio } from "./components/VisualAppStudio";
 import { ProjectArchitectStudio } from "./components/ProjectArchitectStudio";
 import { AiAssistantDrawer } from "./components/AiAssistantDrawer";
+import { StudioTourOverlay } from "./components/StudioTourOverlay";
+import {
+  buildFullSystemTourSteps,
+  buildStageTourSteps,
+  type StudioTourStep,
+  type TourScope,
+} from "./lib/studioTour";
 
-const STORAGE_KEY = "rangka_studio_projects_v1";
+const STORAGE_KEY = "rangka_studio_projects_v2";
+const LEGACY_STORAGE_KEY = "rangka_studio_projects_v1";
 
 const STEPS: Array<{ id: StepId; label: string }> = [
   { id: "bpmn", label: "1. BPMN" },
@@ -95,15 +103,15 @@ function normalizeProject(p: StudioProject): StudioProject {
 
 function loadInitialProjects(): StudioProject[] {
   try {
+    // Erase legacy local sample data as requested by user
+    if (localStorage.getItem(LEGACY_STORAGE_KEY) !== null) {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as StudioProject[];
       if (Array.isArray(parsed) && parsed.length > 0 && parsed[0]?.bpmn) {
-        const normalized = parsed.map(normalizeProject);
-        if (!normalized.some((p) => p.id === ERP_PROJECT_ID)) {
-          return [...normalized, normalizeProject(createComplexErpProject())];
-        }
-        return normalized;
+        return parsed.map(normalizeProject);
       }
     }
   } catch {
@@ -116,7 +124,9 @@ export default function App() {
   const [projects, setProjects] = useState<StudioProject[]>(loadInitialProjects);
   const [activeProjectId, setActiveProjectId] = useState<string>(() => {
     const list = loadInitialProjects();
-    return list.some((p) => p.id === ERP_PROJECT_ID) ? ERP_PROJECT_ID : list[0].id;
+    return list.some((p) => p.id === ENTERPRISE_PROJECT_ID)
+      ? ENTERPRISE_PROJECT_ID
+      : list[0].id;
   });
   const [step, setStep] = useState<StepId>("bpmn");
   const [aiOpen, setAiOpen] = useState(false);
@@ -129,6 +139,26 @@ export default function App() {
   const [manageProjectOpen, setManageProjectOpen] = useState(false);
   const [editProjName, setEditProjName] = useState("");
   const [editProjDesc, setEditProjDesc] = useState("");
+
+  // Unified multi-stage animated tour state
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourScope, setTourScope] = useState<TourScope>("stage");
+  const [tourStageAnchor, setTourStageAnchor] = useState<StepId>("bpmn");
+  const [tourCustomQuery, setTourCustomQuery] = useState<{ sql: string; nosql: string }>({
+    sql: "",
+    nosql: "",
+  });
+  const [tourNodeId, setTourNodeId] = useState<string | null>(null);
+  const [tourDbTable, setTourDbTable] = useState<string | null>(null);
+  const [tourUiPageId, setTourUiPageId] = useState<string | null>(null);
+  const [tourMockDirective, setTourMockDirective] = useState<{
+    tab?: "table" | "query" | "objects";
+    tableName?: string;
+    querySql?: string;
+    queryNosql?: string;
+    queryMode?: DatabaseEngine;
+    runNonce?: number;
+  } | null>(null);
 
   useEffect(() => {
     try {
@@ -190,6 +220,113 @@ export default function App() {
     );
   };
 
+  const tourSteps = useMemo(() => {
+    if (!tourOpen) return [];
+    const customOpt =
+      tourCustomQuery.sql.trim() || tourCustomQuery.nosql.trim()
+        ? tourCustomQuery
+        : undefined;
+    if (tourScope === "full") {
+      return buildFullSystemTourSteps(activeProject, dbmlSchema, {
+        activeDiagramId: activeBpmnId,
+        customQuery: customOpt,
+      });
+    }
+    return buildStageTourSteps(tourStageAnchor, activeProject, dbmlSchema, {
+      activeDiagramId: activeBpmnId,
+      customQuery: customOpt,
+    });
+  }, [
+    tourOpen,
+    tourScope,
+    tourStageAnchor,
+    activeProject.id,
+    activeProject.dbEngine,
+    activeBpmnId,
+    dbmlSchema,
+    tourCustomQuery.sql,
+    tourCustomQuery.nosql,
+  ]);
+
+  const clearTourHighlights = useCallback(() => {
+    setTourNodeId(null);
+    setTourDbTable(null);
+    setTourUiPageId(null);
+    setTourMockDirective(null);
+  }, []);
+
+  const openTourForCurrentStage = (scopeOverride: TourScope = "stage") => {
+    clearTourHighlights();
+    setTourStageAnchor(step);
+    setTourScope(scopeOverride);
+    setTourOpen(true);
+  };
+
+  const handleFocusTourStep = useCallback(
+    (tStep: StudioTourStep) => {
+      // Redirect seamlessly to the step's stage tab
+      if (tStep.stage !== step) {
+        setStep(tStep.stage);
+      }
+      if (tStep.stage === "bpmn") {
+        setTourDbTable(null);
+        setTourUiPageId(null);
+        if (tStep.diagramId && tStep.diagramId !== activeBpmnId) {
+          const found = activeBpmnList.find((b) => b.id === tStep.diagramId);
+          if (found) {
+            setProjects((prev) =>
+              prev.map((p) =>
+                p.id === activeProject.id
+                  ? { ...p, activeBpmnId: tStep.diagramId, bpmn: found.diagram }
+                  : p
+              )
+            );
+          }
+        }
+        setTourNodeId(tStep.nodeId || null);
+      } else if (tStep.stage === "dbml") {
+        setTourNodeId(null);
+        setTourUiPageId(null);
+        setTourDbTable(tStep.dbTable || null);
+      } else if (tStep.stage === "mock") {
+        setTourNodeId(null);
+        setTourDbTable(null);
+        setTourUiPageId(null);
+        setTourMockDirective((prev) => ({
+          tab: tStep.mockTab || "table",
+          tableName: tStep.targetTable,
+          querySql: tStep.demoQuerySql,
+          queryNosql: tStep.demoQueryNosql,
+          queryMode: activeEngine,
+          runNonce: tStep.autoRunQuery ? (prev?.runNonce || 0) + 1 : prev?.runNonce,
+        }));
+      } else if (tStep.stage === "ui") {
+        setTourNodeId(null);
+        setTourDbTable(null);
+        setTourUiPageId(tStep.uiPageId || null);
+      } else {
+        setTourNodeId(null);
+        setTourDbTable(null);
+        setTourUiPageId(null);
+      }
+    },
+    [step, activeBpmnId, activeBpmnList, activeProject.id, activeEngine]
+  );
+
+  const handleApplyLiveTourQuery = useCallback(
+    (sql: string, nosql: string, mode: DatabaseEngine) => {
+      setStep("mock");
+      setTourMockDirective((prev) => ({
+        tab: "query",
+        querySql: sql,
+        queryNosql: nosql,
+        queryMode: mode,
+        runNonce: (prev?.runNonce || 0) + 1,
+      }));
+    },
+    []
+  );
+
   const openAiWith = (preset?: string) => {
     setAiPresetPrompt(preset);
     setAiOpen(true);
@@ -234,6 +371,21 @@ export default function App() {
     setActiveProjectId(remaining[0].id);
     setManageProjectOpen(false);
     showNotice(`Proyek "${activeProject.name}" dihapus.`);
+  };
+
+  const handleResetAllLocalData = () => {
+    const fresh = createSeedProjects().map(normalizeProject);
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // ignore storage errors
+    }
+    setProjects(fresh);
+    setActiveProjectId(fresh[0].id);
+    setStep("bpmn");
+    setManageProjectOpen(false);
+    showNotice("Semua data lokal dibersihkan & direset ke Blueprint 100 BPMN.");
   };
 
   const handleCreateProject = (e: React.FormEvent) => {
@@ -671,7 +823,15 @@ export default function App() {
           })}
         </nav>
 
-        <div className="shrink-0">
+        <div className="shrink-0 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openTourForCurrentStage("stage")}
+            className="h-9 px-3 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#047857] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <PlayCircle className="w-3.5 h-3.5" />
+            <span>Tour</span>
+          </button>
           <button
             type="button"
             onClick={() => openAiWith()}
@@ -757,10 +917,12 @@ export default function App() {
         {step === "bpmn" && (
           <BpmnCanvas
             projectKey={activeProject.id}
+            projectName={activeProject.name}
             diagrams={activeBpmnList}
             activeDiagramId={activeBpmnId}
             diagram={activeBpmnDiagram}
             tableNames={dbmlSchema.tables.map((t) => t.name)}
+            uiPageRoutes={activeProject.uiPages.map((p) => p.route)}
             reusableComponents={activeProject.reusableComponents || []}
             onSelectDiagram={handleSelectBpmnDiagram}
             onAddDiagram={handleAddBpmnDiagram}
@@ -772,7 +934,10 @@ export default function App() {
               updateProject((p) => ({ ...p, reusableComponents: nextComps }))
             }
             onGenerateDbml={handleSyncDbmlFromBpmn}
+            onRedirectUi={() => goToStep("ui")}
             onOpenAi={openAiWith}
+            onStartGlobalTour={() => openTourForCurrentStage("stage")}
+            externalTourNodeId={tourOpen ? tourNodeId : null}
           />
         )}
 
@@ -796,6 +961,7 @@ export default function App() {
             onSyncFromBpmn={handleSyncDbmlFromBpmn}
             onNextToMock={handleNextToMock}
             onOpenAi={openAiWith}
+            tourHighlightTable={tourOpen ? tourDbTable : null}
           />
         )}
 
@@ -831,6 +997,7 @@ export default function App() {
             }
             onNextToUi={() => goToStep("ui")}
             onOpenAi={openAiWith}
+            tourDirective={tourOpen ? tourMockDirective : null}
           />
         )}
 
@@ -846,6 +1013,7 @@ export default function App() {
             onAddLiveRow={handleAddLiveRow}
             onNextToProject={() => goToStep("project")}
             onOpenAi={openAiWith}
+            tourPageId={tourOpen ? tourUiPageId : null}
           />
         )}
 
@@ -872,6 +1040,40 @@ export default function App() {
         projectContext={projectContext}
         onClose={() => setAiOpen(false)}
         onApplyStructured={handleApplyStructured}
+      />
+
+      {/* Unified Multi-Stage Animated Story Tour & Dual TTS Overlay */}
+      <StudioTourOverlay
+        open={tourOpen}
+        projectName={activeProject.name}
+        activeStage={step}
+        scope={tourScope}
+        dbEngine={activeEngine}
+        schema={dbmlSchema}
+        dbObjects={activeProject.dbObjects || []}
+        steps={tourSteps}
+        customQuery={tourCustomQuery}
+        onChangeScope={(nextScope) => {
+          setTourStageAnchor(step);
+          setTourScope(nextScope);
+        }}
+        onChangeCustomQuery={setTourCustomQuery}
+        onApplyLiveQuery={handleApplyLiveTourQuery}
+        onFocusStep={handleFocusTourStep}
+        onJumpStage={(targetStage) => {
+          clearTourHighlights();
+          setStep(targetStage);
+          setTourStageAnchor(targetStage);
+        }}
+        onRedirectUi={(route) => {
+          const matched = activeProject.uiPages.find((p) => p.route === route);
+          setStep("ui");
+          setTourUiPageId(matched?.id || activeProject.uiPages[0]?.id || null);
+        }}
+        onClose={() => {
+          setTourOpen(false);
+          clearTourHighlights();
+        }}
       />
 
       {/* Manage Active Project Modal (Rename, Edit Desc, Duplicate, Delete) */}
@@ -944,6 +1146,13 @@ export default function App() {
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Hapus</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetAllLocalData}
+                  className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[11px] font-medium text-[#475569] whitespace-nowrap"
+                >
+                  Reset Contoh
                 </button>
               </div>
               <div className="flex items-center gap-2">

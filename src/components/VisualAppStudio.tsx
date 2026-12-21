@@ -49,6 +49,7 @@ interface VisualAppStudioProps {
   onAddLiveRow: (table: string, row: Record<string, string | number | boolean | null>) => void;
   onNextToProject: () => void;
   onOpenAi: (presetPrompt?: string) => void;
+  tourPageId?: string | null;
 }
 
 const COMP_LIBRARY: Array<{
@@ -78,6 +79,7 @@ export function VisualAppStudio({
   onAddLiveRow,
   onNextToProject,
   onOpenAi,
+  tourPageId,
 }: VisualAppStudioProps) {
   const [activePageId, setActivePageId] = useState<string>(pages[0]?.id ?? "");
   const [selectedCompId, setSelectedCompId] = useState<string | null>(
@@ -106,6 +108,16 @@ export function VisualAppStudio({
     setPreviewSearch("");
     setLiveFormValues({});
   }, [projectKey]);
+
+  useEffect(() => {
+    if (!tourPageId) return;
+    const match = pages.find((p) => p.id === tourPageId);
+    if (match) {
+      setActivePageId(match.id);
+      setSelectedCompId(match.components[0]?.id ?? null);
+      setViewMode("visual");
+    }
+  }, [tourPageId, pages]);
 
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
   const selectedComp =
@@ -1041,7 +1053,11 @@ ${pages
               <div
                 data-testid="ui-artboard"
                 style={{ width: "100%", maxWidth: frameWidth }}
-                className="bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl shadow-sm overflow-hidden transition-all"
+                className={`bg-[#F8FAFC] border rounded-xl overflow-hidden transition-all duration-300 ${
+                  tourPageId && activePage?.id === tourPageId
+                    ? "border-[#10B981] ring-4 ring-[#10B981] tour-spotlight"
+                    : "border-[#CBD5E1] shadow-sm"
+                }`}
               >
                 <div className="h-7 px-3 bg-white border-b border-[#E2E8F0] flex items-center justify-between text-[10px] font-mono text-[#64748B] tabular-nums">
                   <span>

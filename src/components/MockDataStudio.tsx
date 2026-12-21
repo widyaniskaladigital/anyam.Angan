@@ -83,6 +83,14 @@ interface MockDataStudioProps {
   onChangeQueryNosql: (q: string) => void;
   onNextToUi: () => void;
   onOpenAi: (presetPrompt?: string) => void;
+  tourDirective?: {
+    tab?: "table" | "query" | "objects";
+    tableName?: string;
+    querySql?: string;
+    queryNosql?: string;
+    queryMode?: DatabaseEngine;
+    runNonce?: number;
+  } | null;
 }
 
 type FormatTab = "table" | "query" | "objects" | "export";
@@ -125,6 +133,7 @@ export function MockDataStudio({
   onChangeQueryNosql,
   onNextToUi,
   onOpenAi,
+  tourDirective,
 }: MockDataStudioProps) {
   const tableNames = schema.tables.map((t) => t.name);
   const [activeTable, setActiveTable] = useState<string>(tableNames[0] || "");
@@ -170,6 +179,47 @@ export function MockDataStudio({
       setActiveTable(tableNames[0]);
     }
   }, [projectKey, tableNames.join(",")]);
+
+  // Execute live tour directives (switch tab/table and run real SQL/NoSQL queries!)
+  useEffect(() => {
+    if (!tourDirective) return;
+    if (tourDirective.tab) {
+      setTab(tourDirective.tab);
+    }
+    if (tourDirective.tableName && tableNames.includes(tourDirective.tableName)) {
+      setActiveTable(tourDirective.tableName);
+    }
+    const targetMode: DatabaseEngine = tourDirective.queryMode ?? engine;
+    if (tourDirective.queryMode) {
+      setQueryMode(tourDirective.queryMode);
+    }
+    if (tourDirective.querySql !== undefined && tourDirective.querySql.trim()) {
+      onChangeQuerySql(tourDirective.querySql);
+    }
+    if (tourDirective.queryNosql !== undefined && tourDirective.queryNosql.trim()) {
+      onChangeQueryNosql(tourDirective.queryNosql);
+    }
+    if (tourDirective.tab === "query" && tourDirective.runNonce) {
+      const qToRun =
+        targetMode === "nosql"
+          ? tourDirective.queryNosql || lastQueryNosql
+          : tourDirective.querySql || lastQuerySql;
+      if (qToRun && qToRun.trim()) {
+        setQueryRunning(true);
+        void (async () => {
+          try {
+            const res =
+              targetMode === "nosql"
+                ? executeMongoWithDriver(qToRun, datasets)
+                : await executeSqlWithDriver(qToRun, datasets, schema, dbObjects);
+            setQueryResult(res);
+          } finally {
+            setQueryRunning(false);
+          }
+        })();
+      }
+    }
+  }, [tourDirective?.runNonce, tourDirective?.tab, tourDirective?.tableName]);
 
   const selectedTable = tableNames.includes(activeTable)
     ? activeTable
@@ -477,6 +527,7 @@ export function MockDataStudio({
             >
               <option value={5}>5 baris</option>
               <option value={8}>8 baris</option>
+              <option value={10}>10 baris</option>
               <option value={15}>15 baris</option>
               <option value={25}>25 baris</option>
               <option value={40}>40 baris</option>

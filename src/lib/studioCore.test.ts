@@ -24,6 +24,13 @@ import {
 } from "./mockGenerator";
 import { generateProjectScaffold } from "./projectScaffold";
 import { createSeedProjects } from "./seedProjects";
+import {
+  buildFullSystemTourSteps,
+  buildStageTourSteps,
+  buildTourQueryPresets,
+  exportStudioTourMarkdown,
+  STAGE_ORDER,
+} from "./studioTour";
 
 test("parseDbml parses tables, columns, enums, and refs cleanly", () => {
   const source = `
@@ -252,7 +259,8 @@ test("bpmnListToDbml merges entities across multiple BPMN diagrams", () => {
   const dbml = bpmnListToDbml(seed.bpmnDiagrams || [], seed.name);
   const parsed = parseDbml(dbml);
   assert.equal(parsed.errors.length, 0);
-  assert.ok(parsed.tables.some((t) => t.name === "orders_payments"));
+  assert.ok(parsed.tables.some((t) => t.name === "orders"));
+  assert.ok(parsed.tables.some((t) => t.name === "purchase_orders"));
   assert.ok(parsed.tables.some((t) => t.name === "products"));
 });
 
@@ -501,7 +509,8 @@ import {
   upsertNosqlRelation,
 } from "./nosqlSchema";
 import { nosqlToSqlQuery, sqlToNosqlQuery } from "./queryConverter";
-import { createComplexErpProject } from "./complexSeed";
+import { createEnterpriseProject } from "./enterpriseSeed";
+import { buildBpmnStoryTour, exportTourScriptMarkdown } from "./bpmnTour";
 
 test("DBML visual column and relation CRUD helpers support length, PK, FK, and cardinalities", () => {
   const base = `Table users {\n  id int [pk, increment]\n}\nTable profiles {\n  id int [pk, increment]\n}\n`;
@@ -639,28 +648,39 @@ test("sqlToNosqlQuery and nosqlToSqlQuery convert common queries accurately both
   assert.match(nosqlToSqlQuery(insMongo.query).query, /INSERT INTO roles \(id, name\) VALUES \(1, 'admin'\);/);
 });
 
-test("createComplexErpProject is valid end-to-end across BPMN, DBML, NoSQL, SQLite, mingo, and Scaffold", async () => {
-  const erp = createComplexErpProject();
+test("createEnterpriseProject has 100 BPMN diagrams across 10 domains and validates end-to-end", async () => {
+  const erp = createEnterpriseProject();
+  assert.equal(erp.bpmnDiagrams?.length, 100, "must have exactly 100 BPMN diagrams");
+  const domains = new Set((erp.bpmnDiagrams || []).map((d) => d.domain));
+  assert.equal(domains.size, 10, "must span 10 business domains");
+  assert.equal(erp.reusableComponents?.length, 18, "must provide 18 enriched reusable components");
+  assert.equal(erp.uiPages?.length, 8, "must provide 8 interconnected UI pages");
+
   const sqlSchema = parseDbml(erp.dbml);
   assert.equal(sqlSchema.errors.length, 0);
-  assert.equal(sqlSchema.tables.length, 12);
+  assert.equal(sqlSchema.tables.length, 24);
   assert.ok(sqlSchema.refs.some((r) => r.relation === "-"), "must include 1:1 relation");
   assert.ok(sqlSchema.refs.some((r) => r.relation === ">"), "must include 1:N relation");
   assert.ok(sqlSchema.refs.some((r) => r.relation === "<>"), "must include N:M relation");
 
   const nosqlSchema = parseNosqlSchema(erp.nosqlSchema || "{}");
   assert.equal(nosqlSchema.errors.length, 0);
-  assert.equal(nosqlSchema.tables.length, 12);
+  assert.equal(nosqlSchema.tables.length, 24);
 
   // Verify logical N:M ref did not overwrite products.id PK
-  assert.deepEqual(erp.mockData.products.map((p) => p.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(erp.mockData.products.map((p) => p.id), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-  // Verify cross-diagram BPMN expansion erp_b1 -> erp_b2 -> erp_b3
-  const expanded = expandBpmnDiagramFlow("erp_b1", erp.bpmnDiagrams || [], erp.reusableComponents || []);
-  assert.ok(expanded.expandedLinksCount >= 2);
+  // Verify cross-diagram BPMN expansion chains hulu -> hilir without cycles
+  const expanded = expandBpmnDiagramFlow(
+    "ent_bm_01_01",
+    erp.bpmnDiagrams || [],
+    erp.reusableComponents || [],
+    12
+  );
+  assert.ok(expanded.expandedLinksCount >= 9, "must expand across all 10 domain backbone links");
   assert.equal(expanded.circularCount, 0);
 
-  // Verify SQL view and default query run on SQLite 3 WASM
+  // Verify SQL views and default query run on SQLite 3 WASM
   const viewRes = await executeSqlWithDriver(
     "SELECT * FROM v_ringkasan_channel;",
     erp.mockData,
@@ -669,6 +689,15 @@ test("createComplexErpProject is valid end-to-end across BPMN, DBML, NoSQL, SQLi
   );
   assert.equal(viewRes.ok, true);
   assert.ok(viewRes.rows.length > 0);
+
+  const procViewRes = await executeSqlWithDriver(
+    "SELECT * FROM v_ringkasan_pengadaan;",
+    erp.mockData,
+    sqlSchema,
+    erp.dbObjects || []
+  );
+  assert.equal(procViewRes.ok, true);
+  assert.ok(procViewRes.rows.length > 0);
 
   const sqlRes = await executeSqlWithDriver(
     erp.lastQuerySql || "",
@@ -698,5 +727,77 @@ test("createComplexErpProject is valid end-to-end across BPMN, DBML, NoSQL, SQLi
   assert.ok(files.some((f) => f.path.includes("src/pages/")));
 });
 
+test("buildBpmnStoryTour creates cross-domain hulu-ke-hilir narration and markdown script", () => {
+  const erp = createEnterpriseProject();
+  const tour = buildBpmnStoryTour(
+    "ent_bm_01_01",
+    erp.bpmnDiagrams || [],
+    erp.reusableComponents || [],
+    { maxDepth: 12, maxSteps: 60, defaultPauseMs: 2500 }
+  );
+  assert.ok(tour.length >= 20, "story tour should chain multiple domains end-to-end");
+  const visitedDomains = new Set(tour.map((s) => s.diagramDomain).filter(Boolean));
+  assert.ok(visitedDomains.size >= 5, "story tour should span multiple business domains");
+  assert.ok(tour.every((s) => s.narration.trim().length >= 15), "every step needs Indonesian narration");
+  assert.ok(tour.every((s) => s.pauseAfterMs >= 500), "every step needs valid pause duration");
 
+  const md = exportTourScriptMarkdown(erp.name, tour);
+  assert.match(md, /# Naskah Tour & Presentasi BPMN/);
+  assert.match(md, /\*\*Jeda pindah\*\*:/);
+  assert.ok(md.includes(tour[0].diagramName));
+});
 
+test("studioTour builds per-stage tours, full cross-tab redirect tour, and SQL/NoSQL presets", async () => {
+  const erp = createEnterpriseProject();
+  const schema = parseDbml(erp.dbml);
+
+  // Every single stage produces focused non-empty Indonesian tour steps
+  for (const st of STAGE_ORDER) {
+    const steps = buildStageTourSteps(st, erp, schema);
+    assert.ok(steps.length >= 2, `stage ${st} should produce >= 2 steps`);
+    assert.ok(
+      steps.every((s) => s.stage === st),
+      `stage ${st} tour must stay strictly focused on ${st}`
+    );
+    assert.ok(
+      steps.every((s) => s.narration.trim().length >= 15),
+      `stage ${st} steps need clear narration`
+    );
+  }
+
+  // Full end-to-end tour spans ALL 5 stages in order
+  const full = buildFullSystemTourSteps(erp, schema, {
+    customQuery: {
+      sql: "SELECT channel, COUNT(*) AS jml FROM orders GROUP BY channel;",
+      nosql: 'db.orders.aggregate([{ "$group": { "_id": "$channel", "jml": { "$sum": 1 } } }])',
+    },
+  });
+  const visitedStages = new Set(full.map((s) => s.stage));
+  for (const st of STAGE_ORDER) {
+    assert.ok(visitedStages.has(st), `full tour must include stage ${st}`);
+  }
+  const customStep = full.find((s) => s.stage === "mock" && s.autoRunQuery);
+  assert.ok(customStep, "full tour should include an auto-running mock query step");
+  assert.match(customStep!.demoQuerySql || "", /GROUP BY channel/i);
+
+  // Presets execute cleanly on real SQLite & mingo engines
+  const presets = buildTourQueryPresets(schema, erp.dbObjects || []);
+  assert.ok(presets.length >= 2, "should expose multiple contextual query presets");
+  const sqlRes = await executeSqlWithDriver(
+    presets[0].sql,
+    erp.mockData,
+    schema,
+    erp.dbObjects || []
+  );
+  assert.equal(sqlRes.ok, true);
+  assert.ok(sqlRes.rows.length > 0);
+  const mongoRes = executeMongoWithDriver(presets[0].nosql, erp.mockData);
+  assert.equal(mongoRes.ok, true);
+  assert.ok(mongoRes.rows.length > 0);
+
+  const md = exportStudioTourMarkdown(erp.name, full);
+  assert.match(md, /# Naskah Tour & Presentasi Sistem:/);
+  assert.match(md, /\[2\. DBML\]/);
+  assert.match(md, /\[3\. Mock Data\]/);
+  assert.match(md, /\[4\. Visual App\]/);
+});

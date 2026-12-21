@@ -19,8 +19,10 @@ import {
   Maximize2,
   Minus,
   Pencil,
+  PlayCircle,
   Plus,
   RotateCcw,
+  Search,
   Square,
   StickyNote,
   Trash2,
@@ -31,9 +33,11 @@ import type {
   BpmnDiagram,
   BpmnDiagramItem,
   BpmnEdge,
+  BpmnErrorStrategy,
   BpmnNode,
   BpmnNodeType,
   BpmnReusableComponent,
+  BpmnTourStep,
   DbActionOp,
 } from "../types/studio";
 import {
@@ -48,13 +52,17 @@ import {
   moveBpmnLane,
   renameBpmnLane,
 } from "../lib/bpmnUtils";
+import { buildBpmnStoryTour } from "../lib/bpmnTour";
+import { BpmnTourOverlay } from "./BpmnTourOverlay";
 
 interface BpmnCanvasProps {
   diagrams: BpmnDiagramItem[];
   activeDiagramId: string;
   diagram: BpmnDiagram;
   projectKey: string;
+  projectName?: string;
   tableNames: string[];
+  uiPageRoutes?: string[];
   reusableComponents: BpmnReusableComponent[];
   onSelectDiagram: (id: string) => void;
   onAddDiagram: (name: string) => void;
@@ -64,7 +72,10 @@ interface BpmnCanvasProps {
   onChange: (next: BpmnDiagram) => void;
   onChangeReusableComponents: (next: BpmnReusableComponent[]) => void;
   onGenerateDbml: () => void;
+  onRedirectUi?: (route: string) => void;
   onOpenAi: (presetPrompt?: string) => void;
+  onStartGlobalTour?: () => void;
+  externalTourNodeId?: string | null;
 }
 
 const NODE_WIDTH = 152;
@@ -209,7 +220,9 @@ export function BpmnCanvas({
   activeDiagramId,
   diagram,
   projectKey,
+  projectName = "Proyek Rangka",
   tableNames,
+  uiPageRoutes = [],
   reusableComponents,
   onSelectDiagram,
   onAddDiagram,
@@ -219,7 +232,10 @@ export function BpmnCanvas({
   onChange,
   onChangeReusableComponents,
   onGenerateDbml,
+  onRedirectUi,
   onOpenAi,
+  onStartGlobalTour,
+  externalTourNodeId,
 }: BpmnCanvasProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     diagram.nodes[0]?.id ?? null
@@ -246,6 +262,15 @@ export function BpmnCanvas({
   const [expandOpen, setExpandOpen] = useState(false);
   const [copiedFlow, setCopiedFlow] = useState(false);
 
+  // 100-BPMN navigation filter state
+  const [diagramSearch, setDiagramSearch] = useState("");
+  const [domainFilter, setDomainFilter] = useState("ALL");
+
+  // BPMN Tour & Presentation state
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourSteps, setTourSteps] = useState<BpmnTourStep[]>([]);
+  const [tourActiveNodeId, setTourActiveNodeId] = useState<string | null>(null);
+
   // Reusable Component creator/editor state
   const [compModalOpen, setCompModalOpen] = useState(false);
   const [editingCompId, setEditingCompId] = useState<string | null>(null);
@@ -258,9 +283,17 @@ export function BpmnCanvas({
     linkedDiagramId: "",
     queryTemplate: "",
     description: "",
+    actorRole: "",
+    slaDuration: "",
+    apiEndpoint: "",
+    errorHandling: "retry",
+    targetUiRoute: "",
+    storyNarration: "",
+    pauseAfterMs: 2500,
   });
 
   const boardRef = useRef<HTMLDivElement>(null);
+  const canvasScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setHistory([]);
@@ -277,9 +310,84 @@ export function BpmnCanvas({
     diagrams.find((d) => d.id === activeDiagramId)?.name || "Diagram BPMN";
 
   const expandedFlow = useMemo(
-    () => expandBpmnDiagramFlow(activeDiagramId, diagrams, reusableComponents),
+    () => expandBpmnDiagramFlow(activeDiagramId, diagrams, reusableComponents, 12),
     [activeDiagramId, diagrams, reusableComponents]
   );
+
+  const uniqueDomains = useMemo(() => {
+    const list = Array.from(
+      new Set(diagrams.map((d) => d.domain).filter((x): x is string => Boolean(x)))
+    );
+    return list;
+  }, [diagrams]);
+
+  const filteredDiagrams = useMemo(() => {
+    const q = diagramSearch.trim().toLowerCase();
+    return diagrams.filter((d) => {
+      if (domainFilter !== "ALL" && d.domain !== domainFilter) return false;
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        (d.domain || "").toLowerCase().includes(q) ||
+        (d.code || "").toLowerCase().includes(q)
+      );
+    });
+  }, [diagrams, diagramSearch, domainFilter]);
+
+  const scrollNodeIntoClearViewport = (nodeId: string) => {
+    const el = boardRef.current?.querySelector(
+      `[data-node-id="${nodeId}"]`
+    ) as HTMLElement | null;
+    if (!el || !canvasScrollRef.current) return;
+    const container = canvasScrollRef.current;
+    // Reserve bottom space for the floating StudioTourOverlay so even bottom swimlanes stay visible
+    const overlayReserve = 250;
+    const visibleH = Math.max(180, container.clientHeight - overlayReserve);
+    const elCenterY = el.offsetTop * zoom + (el.offsetHeight * zoom) / 2;
+    const elCenterX = el.offsetLeft * zoom + (el.offsetWidth * zoom) / 2;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+    const top = Math.min(maxTop, Math.max(0, elCenterY - visibleH / 2));
+    const left = Math.min(maxLeft, Math.max(0, elCenterX - container.clientWidth / 2));
+    container.scrollTo({ top, left, behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    if (!externalTourNodeId) return;
+    setSelectedNodeId(externalTourNodeId);
+    setSelectedEdgeId(null);
+    const timer = window.setTimeout(() => {
+      scrollNodeIntoClearViewport(externalTourNodeId);
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [externalTourNodeId, activeDiagramId, zoom]);
+
+  const handleStartStoryTour = () => {
+    if (onStartGlobalTour) {
+      onStartGlobalTour();
+      return;
+    }
+    const built = buildBpmnStoryTour(activeDiagramId, diagrams, reusableComponents, {
+      maxDepth: 12,
+      maxSteps: 60,
+      defaultPauseMs: 2500,
+    });
+    if (built.length === 0) return;
+    setTourSteps(built);
+    setTourOpen(true);
+  };
+
+  const handleFocusTourStep = (step: BpmnTourStep) => {
+    if (step.diagramId !== activeDiagramId) {
+      onSelectDiagram(step.diagramId);
+    }
+    setTourActiveNodeId(step.nodeId);
+    setSelectedNodeId(step.nodeId);
+    setSelectedEdgeId(null);
+    window.setTimeout(() => {
+      scrollNodeIntoClearViewport(step.nodeId);
+    }, 100);
+  };
 
   const commit = (next: BpmnDiagram) => {
     setHistory((prev) => [...prev.slice(-24), diagram]);
@@ -397,6 +505,13 @@ export function BpmnCanvas({
       linkedDiagramId: comp.linkedDiagramId,
       queryTemplate: comp.queryTemplate,
       description: comp.description,
+      actorRole: comp.actorRole,
+      slaDuration: comp.slaDuration,
+      apiEndpoint: comp.apiEndpoint,
+      errorHandling: comp.errorHandling,
+      targetUiRoute: comp.targetUiRoute,
+      storyNarration: comp.storyNarration,
+      pauseAfterMs: comp.pauseAfterMs,
     });
   };
 
@@ -411,6 +526,13 @@ export function BpmnCanvas({
       linkedDiagramId: diagrams.find((d) => d.id !== activeDiagramId)?.id || "",
       queryTemplate: "",
       description: "",
+      actorRole: "",
+      slaDuration: "",
+      apiEndpoint: "",
+      errorHandling: "retry",
+      targetUiRoute: "",
+      storyNarration: "",
+      pauseAfterMs: 2500,
     });
     setCompModalOpen(true);
   };
@@ -426,6 +548,13 @@ export function BpmnCanvas({
       linkedDiagramId: comp.linkedDiagramId || "",
       queryTemplate: comp.queryTemplate || "",
       description: comp.description || "",
+      actorRole: comp.actorRole || "",
+      slaDuration: comp.slaDuration || "",
+      apiEndpoint: comp.apiEndpoint || "",
+      errorHandling: comp.errorHandling || "retry",
+      targetUiRoute: comp.targetUiRoute || "",
+      storyNarration: comp.storyNarration || "",
+      pauseAfterMs: comp.pauseAfterMs ?? 2500,
     });
     setCompModalOpen(true);
   };
@@ -447,6 +576,13 @@ export function BpmnCanvas({
           : undefined,
       queryTemplate: compDraft.queryTemplate?.trim() || undefined,
       description: compDraft.description?.trim() || undefined,
+      actorRole: compDraft.actorRole?.trim() || undefined,
+      slaDuration: compDraft.slaDuration?.trim() || undefined,
+      apiEndpoint: compDraft.apiEndpoint?.trim() || undefined,
+      errorHandling: compDraft.errorHandling || undefined,
+      targetUiRoute: compDraft.targetUiRoute?.trim() || undefined,
+      storyNarration: compDraft.storyNarration?.trim() || undefined,
+      pauseAfterMs: compDraft.pauseAfterMs,
     };
     const nextList = editingCompId
       ? reusableComponents.map((c) => (c.id === editingCompId ? payload : c))
@@ -620,11 +756,41 @@ export function BpmnCanvas({
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-semibold text-[#0F172A]">Daftar Diagram BPMN</h2>
             <span className="text-[11px] font-mono text-[#64748B] tabular-nums">
-              {diagrams.length}
+              {filteredDiagrams.length}/{diagrams.length}
             </span>
           </div>
-          <div className="space-y-1 max-h-[140px] overflow-y-auto">
-            {diagrams.map((item) => {
+          {diagrams.length > 5 && (
+            <div className="space-y-1.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={diagramSearch}
+                  onChange={(e) => setDiagramSearch(e.target.value)}
+                  placeholder="Cari kode / nama BPMN..."
+                  aria-label="Cari diagram BPMN"
+                  className="w-full h-7 pl-7 pr-2 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
+                />
+              </div>
+              {uniqueDomains.length > 0 && (
+                <select
+                  aria-label="Filter domain BPMN"
+                  value={domainFilter}
+                  onChange={(e) => setDomainFilter(e.target.value)}
+                  className="w-full h-7 px-2 text-[11px] rounded-md border border-[#E2E8F0] bg-white text-[#334155]"
+                >
+                  <option value="ALL">Semua Domain ({diagrams.length})</option>
+                  {uniqueDomains.map((dom) => (
+                    <option key={dom} value={dom}>
+                      {dom}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+          <div className="space-y-1 max-h-[168px] overflow-y-auto">
+            {filteredDiagrams.map((item) => {
               const isActive = item.id === activeDiagramId;
               const isEditing = editingDiagramId === item.id;
               return (
@@ -1066,26 +1232,30 @@ export function BpmnCanvas({
 
       {/* Main Drafting Canvas */}
       <div className="flex-1 min-w-0 min-h-[420px] flex flex-col">
-        <div className="h-11 px-4 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-2 overflow-x-auto">
-          <div className="flex items-center gap-2.5 text-xs text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
-            <span>{diagram.lanes.length} lane</span>
-            <span aria-hidden="true">·</span>
-            <span>{diagram.nodes.length} elemen</span>
-            <span aria-hidden="true">·</span>
-            <span>{diagram.edges.length} koneksi</span>
+        <div className="h-11 px-3 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-2 overflow-x-auto">
+          <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
+            <span className="hidden xl:inline">{diagram.lanes.length}L · {diagram.nodes.length}E · {diagram.edges.length}K</span>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleStartStoryTour}
+              className="h-7 px-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap"
+            >
+              <PlayCircle className="w-3.5 h-3.5" />
+              <span>Tour Cerita & TTS</span>
+            </button>
             <button
               type="button"
               onClick={() => setExpandOpen(true)}
               className="h-7 px-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
             >
               <Workflow className="w-3.5 h-3.5" />
-              <span>Jabarkan Alur Utuh</span>
+              <span>Jabarkan</span>
               {expandedFlow.expandedLinksCount > 0 && (
                 <span className="text-[10px] font-mono bg-white px-1 rounded">
-                  +{expandedFlow.expandedLinksCount} link
+                  +{expandedFlow.expandedLinksCount}
                 </span>
               )}
             </button>
@@ -1094,36 +1264,37 @@ export function BpmnCanvas({
               onClick={handleUndo}
               disabled={history.length === 0}
               aria-label="Urungkan perubahan"
+              title="Undo"
               className="h-7 px-2 rounded-md border border-[#E2E8F0] text-[#475569] hover:text-[#0F172A] disabled:opacity-40 flex items-center gap-1 text-xs whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Undo</span>
+              <span className="hidden 2xl:inline">Undo</span>
             </button>
             <div className="flex items-center border border-[#E2E8F0] rounded-md overflow-hidden">
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(2))))}
                 aria-label="Perkecil kanvas"
-                className="h-7 w-7 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569]"
+                className="h-7 w-6 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569]"
               >
-                <Minus className="w-3.5 h-3.5" />
+                <Minus className="w-3 h-3" />
               </button>
-              <span className="px-2 text-xs font-mono tabular-nums text-[#0F172A] border-x border-[#E2E8F0]">
+              <span className="px-1.5 text-[11px] font-mono tabular-nums text-[#0F172A] border-x border-[#E2E8F0]">
                 {Math.round(zoom * 100)}%
               </span>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
                 aria-label="Perbesar kanvas"
-                className="h-7 w-7 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569]"
+                className="h-7 w-6 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569]"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3 h-3" />
               </button>
               <button
                 type="button"
                 onClick={() => setZoom(1)}
                 aria-label="Reset zoom kanvas"
-                className="h-7 w-7 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569] border-l border-[#E2E8F0]"
+                className="h-7 w-6 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569] border-l border-[#E2E8F0]"
               >
                 <Maximize2 className="w-3 h-3" />
               </button>
@@ -1131,16 +1302,19 @@ export function BpmnCanvas({
             <button
               type="button"
               onClick={onGenerateDbml}
-              className="h-7 px-3 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="h-7 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
-              <span>Sinkron Semua ke DBML</span>
+              <span>Sinkron DBML</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
         <div
-          className="flex-1 overflow-auto dot-grid p-4"
+          ref={canvasScrollRef}
+          className={`flex-1 overflow-auto dot-grid p-4 transition-all ${
+            externalTourNodeId || (tourOpen && tourActiveNodeId) ? "pb-[290px]" : ""
+          }`}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onClick={() => {
@@ -1209,19 +1383,36 @@ export function BpmnCanvas({
                 >
                   <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB" />
                 </marker>
+                <marker
+                  id="bpmn-arrow-tour"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
+                </marker>
               </defs>
 
               {diagram.edges.map((edge) => {
                 const from = diagram.nodes.find((n) => n.id === edge.from);
                 const to = diagram.nodes.find((n) => n.id === edge.to);
                 if (!from || !to) return null;
+                const activeTourId = externalTourNodeId || (tourOpen ? tourActiveNodeId : null);
+                const isTourConnected = Boolean(
+                  activeTourId && (edge.from === activeTourId || edge.to === activeTourId)
+                );
                 const { d, lx, ly } = buildEdgePath(from, to);
                 const isSelected = selectedEdgeId === edge.id;
                 const labelW = edge.label ? Math.max(46, edge.label.length * 6.5 + 16) : 0;
                 return (
                   <g
                     key={edge.id}
-                    className="pointer-events-auto cursor-pointer"
+                    className={`pointer-events-auto cursor-pointer transition-opacity duration-300 ${
+                      activeTourId && !isTourConnected ? "opacity-20" : "opacity-100"
+                    }`}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       setSelectedEdgeId(edge.id);
@@ -1232,9 +1423,21 @@ export function BpmnCanvas({
                     <path
                       d={d}
                       fill="none"
-                      stroke={isSelected ? "#2563EB" : "#475569"}
-                      strokeWidth={isSelected ? 2.2 : 1.5}
-                      markerEnd={isSelected ? "url(#bpmn-arrow-active)" : "url(#bpmn-arrow)"}
+                      stroke={
+                        isTourConnected
+                          ? "#10B981"
+                          : isSelected
+                          ? "#2563EB"
+                          : "#475569"
+                      }
+                      strokeWidth={isTourConnected ? 2.6 : isSelected ? 2.2 : 1.5}
+                      markerEnd={
+                        isTourConnected
+                          ? "url(#bpmn-arrow-tour)"
+                          : isSelected
+                          ? "url(#bpmn-arrow-active)"
+                          : "url(#bpmn-arrow)"
+                      }
                     />
                     {edge.label && (
                       <g transform={`translate(${lx}, ${ly})`}>
@@ -1244,13 +1447,21 @@ export function BpmnCanvas({
                           width={labelW}
                           height={20}
                           rx={4}
-                          fill="#FFFFFF"
-                          stroke={isSelected ? "#2563EB" : "#E2E8F0"}
+                          fill={isTourConnected ? "#ECFDF5" : "#FFFFFF"}
+                          stroke={
+                            isTourConnected
+                              ? "#10B981"
+                              : isSelected
+                              ? "#2563EB"
+                              : "#E2E8F0"
+                          }
                         />
                         <text
                           textAnchor="middle"
                           dominantBaseline="central"
-                          className="text-[10px] font-medium fill-[#334155]"
+                          className={`text-[10px] font-medium ${
+                            isTourConnected ? "fill-[#065F46] font-semibold" : "fill-[#334155]"
+                          }`}
                         >
                           {edge.label}
                         </text>
@@ -1329,8 +1540,23 @@ export function BpmnCanvas({
                     setSelectedNodeId(node.id);
                     setSelectedEdgeId(null);
                   }}
-                  className="absolute group select-none"
+                  className={`absolute group select-none transition-all duration-300 ${
+                    (tourOpen && tourActiveNodeId === node.id) ||
+                    (externalTourNodeId && externalTourNodeId === node.id)
+                      ? "z-40 opacity-100 scale-[1.06] ring-4 ring-[#10B981] ring-offset-2 ring-offset-white rounded-xl tour-spotlight bg-white/95"
+                      : externalTourNodeId || (tourOpen && tourActiveNodeId)
+                      ? "opacity-25 saturate-50"
+                      : ""
+                  }`}
                 >
+                  {((tourOpen && tourActiveNodeId === node.id) ||
+                    (externalTourNodeId && externalTourNodeId === node.id)) && (
+                    <span
+                      className="absolute -top-6 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#059669] text-white text-[9px] font-bold tracking-wider uppercase shadow-md whitespace-nowrap pointer-events-none z-50"
+                    >
+                      Fokus Tour
+                    </span>
+                  )}
                   {node.type === "start" && (
                     <div
                       className={`w-full h-full rounded-full bg-[#ECFDF5] border-2 border-[#16A34A] flex items-center justify-center shadow-xs ${
@@ -1672,12 +1898,97 @@ export function BpmnCanvas({
               </label>
               <textarea
                 id="bpmn-node-desc"
-                rows={3}
+                rows={2}
                 value={selectedNode.description || ""}
                 onChange={(e) => updateNode(selectedNode.id, { description: e.target.value })}
                 placeholder="Jelaskan input, validasi, atau output tahap ini..."
-                className="w-full p-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-[#0F172A]"
+                className="w-full p-2 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white text-[#0F172A]"
               />
+            </div>
+
+            {/* Enterprise Metadata Section */}
+            <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2 text-[11px]">
+              <div className="font-semibold text-[#334155]">Properti Enterprise & Integrasi</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="block text-[10px] text-[#64748B] mb-0.5">Role / PIC</label>
+                  <input
+                    type="text"
+                    value={selectedNode.actorRole || ""}
+                    onChange={(e) => updateNode(selectedNode.id, { actorRole: e.target.value })}
+                    placeholder="Kepala Gudang"
+                    className="w-full h-7 px-2 rounded border border-[#E2E8F0] bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#64748B] mb-0.5">SLA / Target</label>
+                  <input
+                    type="text"
+                    value={selectedNode.slaDuration || ""}
+                    onChange={(e) => updateNode(selectedNode.id, { slaDuration: e.target.value })}
+                    placeholder="15 menit"
+                    className="w-full h-7 px-2 rounded border border-[#E2E8F0] bg-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#64748B] mb-0.5">API Endpoint</label>
+                <input
+                  type="text"
+                  value={selectedNode.apiEndpoint || ""}
+                  onChange={(e) => updateNode(selectedNode.id, { apiEndpoint: e.target.value })}
+                  placeholder="POST /api/v1/orders"
+                  className="w-full h-7 px-2 font-mono text-[10.5px] rounded border border-[#E2E8F0] bg-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="block text-[10px] text-[#64748B] mb-0.5">Error Handling</label>
+                  <select
+                    value={selectedNode.errorHandling || ""}
+                    onChange={(e) =>
+                      updateNode(selectedNode.id, {
+                        errorHandling: (e.target.value || undefined) as BpmnErrorStrategy | undefined,
+                      })
+                    }
+                    className="w-full h-7 px-1.5 rounded border border-[#E2E8F0] bg-white"
+                  >
+                    <option value="">Default</option>
+                    <option value="retry">Retry</option>
+                    <option value="rollback">Rollback</option>
+                    <option value="escalate">Escalate</option>
+                    <option value="notify">Notify</option>
+                    <option value="skip">Skip</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#64748B] mb-0.5">Rute UI</label>
+                  <select
+                    value={selectedNode.targetUiRoute || ""}
+                    onChange={(e) => updateNode(selectedNode.id, { targetUiRoute: e.target.value })}
+                    className="w-full h-7 px-1.5 font-mono text-[10px] rounded border border-[#E2E8F0] bg-white"
+                  >
+                    <option value="">—</option>
+                    {uiPageRoutes.map((rt) => (
+                      <option key={rt} value={rt}>
+                        {rt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#64748B] mb-0.5">
+                  Narasi Tour / TTS Kustom
+                </label>
+                <textarea
+                  rows={2}
+                  value={selectedNode.storyNarration || ""}
+                  onChange={(e) => updateNode(selectedNode.id, { storyNarration: e.target.value })}
+                  placeholder="Teks cerita yang dibacakan saat presentasi..."
+                  className="w-full p-1.5 rounded border border-[#E2E8F0] bg-white text-[11px]"
+                />
+              </div>
             </div>
 
             <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-between text-xs text-[#64748B] font-mono tabular-nums">
@@ -1954,6 +2265,8 @@ export function BpmnCanvas({
                     <option value="db">Database</option>
                     <option value="auth">Autentikasi</option>
                     <option value="notification">Notifikasi</option>
+                    <option value="finance">Keuangan & Pajak</option>
+                    <option value="logistics">Logistik & WMS</option>
                     <option value="custom">Kustom</option>
                   </select>
                 </div>
@@ -2036,6 +2349,48 @@ export function BpmnCanvas({
                   className="w-full p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC]"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#475569] mb-1">Role / PIC</label>
+                  <input
+                    type="text"
+                    value={compDraft.actorRole || ""}
+                    onChange={(e) => setCompDraft({ ...compDraft, actorRole: e.target.value })}
+                    placeholder="Contoh: Supervisor WMS"
+                    className="w-full h-8 px-2 rounded border border-[#E2E8F0] bg-[#F8FAFC]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#475569] mb-1">SLA Target</label>
+                  <input
+                    type="text"
+                    value={compDraft.slaDuration || ""}
+                    onChange={(e) => setCompDraft({ ...compDraft, slaDuration: e.target.value })}
+                    placeholder="Contoh: 5 menit"
+                    className="w-full h-8 px-2 rounded border border-[#E2E8F0] bg-[#F8FAFC]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-[#475569] mb-1">API Endpoint (Opsional)</label>
+                <input
+                  type="text"
+                  value={compDraft.apiEndpoint || ""}
+                  onChange={(e) => setCompDraft({ ...compDraft, apiEndpoint: e.target.value })}
+                  placeholder="POST /api/v1/resource"
+                  className="w-full h-8 px-2 font-mono rounded border border-[#E2E8F0] bg-[#F8FAFC]"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#475569] mb-1">Narasi Tour / TTS</label>
+                <textarea
+                  rows={2}
+                  value={compDraft.storyNarration || ""}
+                  onChange={(e) => setCompDraft({ ...compDraft, storyNarration: e.target.value })}
+                  placeholder="Penjelasan singkat untuk presentasi bersuara..."
+                  className="w-full p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC]"
+                />
+              </div>
             </div>
             <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex justify-end gap-2">
               <button
@@ -2055,6 +2410,23 @@ export function BpmnCanvas({
           </form>
         </div>
       )}
+
+      {/* Interactive Story Tour & Dual TTS Presentation Overlay */}
+      <BpmnTourOverlay
+        open={tourOpen}
+        projectName={projectName}
+        initialSteps={tourSteps}
+        onClose={() => {
+          setTourOpen(false);
+          setTourActiveNodeId(null);
+        }}
+        onFocusStep={handleFocusTourStep}
+        onRedirectUi={(route) => {
+          setTourOpen(false);
+          setTourActiveNodeId(null);
+          onRedirectUi?.(route);
+        }}
+      />
     </div>
   );
 }

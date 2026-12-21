@@ -25,6 +25,17 @@ function getGeminiClient() {
   });
 }
 
+// Audio transcription and TTS require v1beta (SDK 3.0+ defaults to v1).
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: "v1beta",
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  },
+});
+
 function getSafeOpenAiBaseUrl(): string | null {
   const raw = (process.env.OPENAI_API_BASE || "https://api.openai.com/v1").trim();
   try {
@@ -332,6 +343,231 @@ async function startServer() {
       }
 
       return res.status(status).json({ error: friendly });
+    }
+  });
+
+  // Generate an executive storytelling narration script for a BPMN tour
+  app.post("/api/ai/tour-story", async (req, res) => {
+    try {
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(400).json({
+          error:
+            "GEMINI_API_KEY belum tersedia di server. Periksa panel Settings > Secrets untuk membuat cerita AI, atau gunakan narasi otomatis bawaan.",
+        });
+      }
+      const body = req.body ?? {};
+      const projectName = String(body.projectName || "Sistem Bisnis").slice(0, 120);
+      const steps = Array.isArray(body.steps) ? body.steps.slice(0, 30) : [];
+      if (steps.length === 0) {
+        return res.status(400).json({ error: "Daftar langkah tour tidak boleh kosong." });
+      }
+
+      const compactSteps = steps.map((s: Record<string, unknown>, i: number) => ({
+        idx: i,
+        key: String(s.key || ""),
+        stage: String(s.stageLabel || s.stage || "BPMN"),
+        domain: String(s.diagramDomain || s.subtitle || ""),
+        diagram: String(s.diagramName || ""),
+        label: String(s.title || s.label || ""),
+        actor: String(s.actorRole || s.lane || ""),
+        type: String(s.nodeType || ""),
+        db: s.dbOperation
+          ? `${s.dbOperation} ${s.targetTable || ""}`
+          : s.dbTable
+          ? `Tabel ${s.dbTable}`
+          : "",
+        query: String(s.demoQuerySql || s.demoQueryNosql || ""),
+        sla: String(s.slaDuration || ""),
+        api: String(s.apiEndpoint || ""),
+      }));
+
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        system_instruction:
+          "Anda adalah narator presentasi arsitektur sistem bisnis berbahasa Indonesia. Tulis naskah cerita mengalir, ringkas, jelas (1-2 kalimat per langkah, natural untuk dibacakan dengan Text-to-Speech) dari hulu ke hilir melintasi BPMN, DBML, Mock Data, Visual App, dan Proyek. Kembalikan JSON murni sesuai skema.",
+        input: `Proyek: ${projectName}\nUbah urutan langkah tour berikut menjadi naskah cerita presentasi berbahasa Indonesia yang menarik dan enak didengar, dengan jeda (pauseMs antara 1800 sampai 4500):\n${JSON.stringify(
+          compactSteps
+        )}`,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              segments: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    key: { type: "string" },
+                    narration: { type: "string" },
+                    pauseMs: { type: "integer" },
+                  },
+                  required: ["key", "narration"],
+                },
+              },
+            },
+            required: ["segments"],
+          },
+        },
+      });
+
+      const parsed = extractJsonObject(interaction.output_text || "{}");
+      if (!parsed || !Array.isArray(parsed.segments)) {
+        return res.status(502).json({
+          error: "Format naskah cerita dari AI belum lengkap. Coba ulangi beberapa saat lagi.",
+        });
+      }
+      return res.json({
+        model: "gemini-helium",
+        segments: parsed.segments,
+      });
+    } catch (err: unknown) {
+      const e = err as Error & { status?: number };
+      return res.status(e?.status || 500).json({
+        error: e?.message || "Gagal membuat naskah cerita presentasi AI.",
+      });
+    }
+  });
+
+  // Bounded in-memory cache + in-flight deduplication so repeat narrations return in <5ms
+  // and concurrent clicks never burn upstream Gemini TTS rate limits (429)
+  const ttsCache = new Map<string, { mimeType: string; data: string; model: string }>();
+  const inFlightTts = new Map<
+    string,
+    Promise<{ mimeType: string; data: string; model: string; cached: boolean }>
+  >();
+  const TTS_CACHE_MAX = 60;
+  const TTS_ATTEMPT_TIMEOUT_MS = 10000;
+  const TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+
+  async function callTtsModel(model: string, text: string, voice: string, language: string) {
+    const apiPromise = audioAi.interactions.create({
+      model,
+      input: [
+        {
+          type: "text",
+          text,
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [
+          {
+            language,
+            voice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const timer = setTimeout(() => {
+        reject(
+          Object.assign(
+            new Error(`Model ${model} melewati batas waktu (${TTS_ATTEMPT_TIMEOUT_MS / 1000} dtk).`),
+            { status: 504 }
+          )
+        );
+      }, TTS_ATTEMPT_TIMEOUT_MS);
+      apiPromise.finally(() => clearTimeout(timer)).catch(() => {});
+    });
+
+    const interaction = await Promise.race([apiPromise, timeoutPromise]);
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      throw new Error(`Respons audio kosong dari ${model}.`);
+    }
+    return {
+      mimeType: audio.mime_type || "audio/wav",
+      data: audio.data,
+      model,
+    };
+  }
+
+  async function synthesizeIndonesianTts(text: string, voice: string, language: string) {
+    const cacheKey = `${language}:${voice}:${text}`;
+    const cached = ttsCache.get(cacheKey);
+    if (cached) {
+      return { ...cached, cached: true };
+    }
+    const existing = inFlightTts.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const job = (async () => {
+      let lastErr: unknown = null;
+      for (const model of TTS_MODELS) {
+        try {
+          const entry = await callTtsModel(model, text, voice, language);
+          if (ttsCache.size >= TTS_CACHE_MAX) {
+            const oldestKey = ttsCache.keys().next().value;
+            if (oldestKey) ttsCache.delete(oldestKey);
+          }
+          ttsCache.set(cacheKey, entry);
+          return { ...entry, cached: false };
+        } catch (err) {
+          lastErr = err;
+          // Try next model on timeout / 429 / 5xx / empty audio
+          const status = (err as { status?: number })?.status;
+          if (status === 400 || status === 401 || status === 403) break;
+        }
+      }
+      throw lastErr || new Error("Gagal menghasilkan suara AI TTS.");
+    })();
+
+    inFlightTts.set(cacheKey, job);
+    try {
+      return await job;
+    } finally {
+      inFlightTts.delete(cacheKey);
+    }
+  }
+
+  // Synthesize natural WAV audio using Gemini 3.8 Flash TTS (v1beta) with fallback
+  app.post("/api/ai/tts", async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+        return res.status(400).json({
+          error:
+            "GEMINI_API_KEY belum tersedia di server. Gunakan opsi TTS Chrome Gratis atau periksa Settings > Secrets.",
+        });
+      }
+      const body = req.body ?? {};
+      const text = typeof body.text === "string" ? body.text.trim().slice(0, 1200) : "";
+      const allowedVoices = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
+      const voice = allowedVoices.has(String(body.voice)) ? String(body.voice) : "Kore";
+      const language =
+        typeof body.language === "string" && /^[a-z]{2}(-[A-Z]{2})?$/.test(body.language.trim())
+          ? body.language.trim()
+          : "id-ID";
+
+      if (!text) {
+        return res.status(400).json({ error: "Teks narasi TTS tidak boleh kosong." });
+      }
+
+      const result = await synthesizeIndonesianTts(text, voice, language);
+      return res.json({
+        mimeType: result.mimeType,
+        data: result.data,
+        cached: result.cached,
+        voice,
+        language,
+        model: result.model,
+      });
+    } catch (err: unknown) {
+      const e = err as Error & { status?: number };
+      const status = e?.status || 500;
+      const msg =
+        status === 429 || /429|quota|rate/i.test(e?.message || "")
+          ? "Batas kuota suara Gemini AI TTS sedang penuh (429). Tunggu sebentar atau beralih ke Chrome TTS (Gratis)."
+          : e?.message || "Gagal menghasilkan suara AI TTS.";
+      return res.status(status === 429 ? 429 : status).json({ error: msg });
     }
   });
 

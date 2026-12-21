@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -65,6 +65,7 @@ interface DbmlStudioProps {
   onSyncFromBpmn: () => void;
   onNextToMock: () => void;
   onOpenAi: (presetPrompt?: string) => void;
+  tourHighlightTable?: string | null;
 }
 
 const CARD_W = 248;
@@ -142,6 +143,7 @@ export function DbmlStudio({
   onSyncFromBpmn,
   onNextToMock,
   onOpenAi,
+  tourHighlightTable,
 }: DbmlStudioProps) {
   const [rightView, setRightView] = useState<"erd" | "ddl">("erd");
   const [copied, setCopied] = useState(false);
@@ -162,6 +164,27 @@ export function DbmlStudio({
     offsetY: number;
   } | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const erdScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!tourHighlightTable) return;
+    setRightView("erd");
+    const timer = window.setTimeout(() => {
+      const card = canvasRef.current?.querySelector(
+        `[data-table-card="${tourHighlightTable}"]`
+      ) as HTMLElement | null;
+      const container = erdScrollRef.current;
+      if (!card || !container) return;
+      const overlayReserve = 250;
+      const visibleH = Math.max(200, container.clientHeight - overlayReserve);
+      const centerY = card.offsetTop + card.offsetHeight / 2;
+      const centerX = card.offsetLeft + card.offsetWidth / 2;
+      const top = Math.max(0, centerY - visibleH / 2);
+      const left = Math.max(0, centerX - container.clientWidth / 2);
+      container.scrollTo({ top, left, behavior: "smooth" });
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [tourHighlightTable]);
 
   const schema: DbmlSchema = useMemo(
     () => (engine === "nosql" ? parseNosqlSchema(nosqlSchema) : parseDbml(dbml)),
@@ -872,7 +895,10 @@ export function DbmlStudio({
 
           {rightView === "erd" ? (
             <div
-              className="flex-1 overflow-auto dot-grid p-3"
+              ref={erdScrollRef}
+              className={`flex-1 overflow-auto dot-grid p-3 transition-all ${
+                tourHighlightTable ? "pb-[290px]" : ""
+              }`}
               onPointerMove={handlePointerMove}
               onPointerUp={() => setDraggingTable(null)}
             >
@@ -926,23 +952,36 @@ export function DbmlStudio({
                       const ex = fRight ? tPos.x : tPos.x + CARD_W;
                       const mx = (sx + ex) / 2;
 
-                      const strokeColor =
-                        ref.relation === "-"
-                          ? "#D97706"
-                          : ref.relation === "<>"
-                          ? "#7C3AED"
-                          : engine === "nosql"
-                          ? "#15803D"
-                          : "#2563EB";
+                      const isTourConn = Boolean(
+                        tourHighlightTable &&
+                          (ref.fromTable === tourHighlightTable ||
+                            ref.toTable === tourHighlightTable)
+                      );
+                      const strokeColor = isTourConn
+                        ? "#10B981"
+                        : ref.relation === "-"
+                        ? "#D97706"
+                        : ref.relation === "<>"
+                        ? "#7C3AED"
+                        : engine === "nosql"
+                        ? "#15803D"
+                        : "#2563EB";
 
                       return (
-                        <g key={ref.id}>
+                        <g
+                          key={ref.id}
+                          style={{
+                            opacity:
+                              tourHighlightTable && !isTourConn ? 0.14 : 1,
+                            transition: "opacity 0.25s ease",
+                          }}
+                        >
                           <path
                             d={`M ${sx} ${fy} C ${mx} ${fy}, ${mx} ${ty}, ${ex} ${ty}`}
                             fill="none"
                             stroke={strokeColor}
-                            strokeWidth={1.6}
-                            strokeOpacity={0.75}
+                            strokeWidth={isTourConn ? 2.6 : 1.6}
+                            strokeOpacity={isTourConn ? 1 : 0.75}
                             strokeDasharray={
                               ref.relation === "<>"
                                 ? "3 3"
@@ -1040,13 +1079,25 @@ export function DbmlStudio({
                   {schema.tables.map((table, idx) => {
                     const pos = getPos(table.name, idx);
                     const isEditing = editingTable === table.name;
+                    const isTourTarget = tourHighlightTable === table.name;
                     return (
                       <div
                         key={table.name}
                         data-table-card={table.name}
                         style={{ left: pos.x, top: pos.y, width: CARD_W }}
-                        className="group absolute z-20 rounded-lg border border-[#CBD5E1] bg-white shadow-xs overflow-hidden select-none"
+                        className={`group absolute rounded-lg border bg-white select-none transition-all duration-300 ${
+                          isTourTarget
+                            ? "z-40 opacity-100 scale-[1.03] border-[#10B981] ring-4 ring-[#10B981] tour-spotlight"
+                            : tourHighlightTable
+                            ? "z-20 opacity-28 saturate-50 border-[#CBD5E1] shadow-xs"
+                            : "z-20 border-[#CBD5E1] shadow-xs"
+                        }`}
                       >
+                        {isTourTarget && (
+                          <span className="absolute -top-6 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#059669] text-white text-[9px] font-bold tracking-wider uppercase shadow-md whitespace-nowrap pointer-events-none z-50">
+                            Fokus Tour
+                          </span>
+                        )}
                         <div
                           onPointerDown={(e) => {
                             if (isEditing || (e.target as HTMLElement).closest("button,input")) {
