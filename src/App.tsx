@@ -5,6 +5,7 @@ import type {
   BpmnDiagramItem,
   BpmnEdge,
   BpmnNode,
+  BpmnReusableComponent,
   DatabaseEngine,
   DbProgrammableObject,
   GeneratedFile,
@@ -15,6 +16,7 @@ import type {
   UiComponent,
   UiPage,
 } from "./types/studio";
+import { createDefaultReusableComponents } from "./lib/bpmnUtils";
 import { bpmnListToDbml, parseDbml } from "./lib/dbmlParser";
 import { createDefaultDbObjects } from "./lib/dbObjects";
 import {
@@ -80,6 +82,13 @@ function normalizeProject(p: StudioProject): StudioProject {
     lastQueryNosql:
       p.lastQueryNosql || `db.${firstTable}.find({})`,
     customFiles: Array.isArray(p.customFiles) ? p.customFiles : [],
+    reusableComponents:
+      Array.isArray(p.reusableComponents) && p.reusableComponents.length > 0
+        ? p.reusableComponents
+        : createDefaultReusableComponents(
+            parsedSql.tables.map((t) => t.name),
+            bpmnDiagrams
+          ),
   };
 }
 
@@ -745,12 +754,17 @@ export default function App() {
             diagrams={activeBpmnList}
             activeDiagramId={activeBpmnId}
             diagram={activeBpmnDiagram}
+            tableNames={dbmlSchema.tables.map((t) => t.name)}
+            reusableComponents={activeProject.reusableComponents || []}
             onSelectDiagram={handleSelectBpmnDiagram}
             onAddDiagram={handleAddBpmnDiagram}
             onRenameDiagram={handleRenameBpmnDiagram}
             onDuplicateDiagram={handleDuplicateBpmnDiagram}
             onDeleteDiagram={handleDeleteBpmnDiagram}
             onChange={handleUpdateActiveBpmn}
+            onChangeReusableComponents={(nextComps: BpmnReusableComponent[]) =>
+              updateProject((p) => ({ ...p, reusableComponents: nextComps }))
+            }
             onGenerateDbml={handleSyncDbmlFromBpmn}
             onOpenAi={openAiWith}
           />
@@ -781,6 +795,7 @@ export default function App() {
 
         {step === "mock" && (
           <MockDataStudio
+            projectKey={activeProject.id}
             engine={activeEngine}
             schema={dbmlSchema}
             datasets={activeProject.mockData}
@@ -815,6 +830,7 @@ export default function App() {
 
         {step === "ui" && (
           <VisualAppStudio
+            projectKey={activeProject.id}
             pages={activeProject.uiPages}
             schema={dbmlSchema}
             mockData={activeProject.mockData}

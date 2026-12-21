@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -41,6 +41,7 @@ import {
 } from "./StudioMonacoEditor";
 
 interface VisualAppStudioProps {
+  projectKey: string;
   pages: UiPage[];
   schema: DbmlSchema;
   mockData: MockDatasets;
@@ -69,6 +70,7 @@ const COMP_LIBRARY: Array<{
 ];
 
 export function VisualAppStudio({
+  projectKey,
   pages,
   schema,
   mockData,
@@ -94,6 +96,16 @@ export function VisualAppStudio({
   const [editingPageId, setEditingPageId] = useState<string | null>(null);
   const [editingPageName, setEditingPageName] = useState("");
   const [editingPageRoute, setEditingPageRoute] = useState("");
+
+  useEffect(() => {
+    setActivePageId(pages[0]?.id ?? "");
+    setSelectedCompId(pages[0]?.components[0]?.id ?? null);
+    setJsonError(null);
+    setPreviewOpen(false);
+    setPreviewHistory([]);
+    setPreviewSearch("");
+    setLiveFormValues({});
+  }, [projectKey]);
 
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
   const selectedComp =

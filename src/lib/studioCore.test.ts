@@ -326,5 +326,164 @@ test("generateProjectScaffold emits multi-BPMN, SQL objects, NoSQL bundle, and T
   const nosqlFiles = generateProjectScaffold({ ...seed, dbEngine: "nosql" }, sqlSchema);
   assert.ok(nosqlFiles.some((f) => f.path === "database/nosql-schema.json"));
   assert.ok(nosqlFiles.some((f) => f.path === "database/nosql-objects.js"));
+  assert.ok(nosqlFiles.some((f) => f.path === "docs/bpmn/expanded-flows.md"));
 });
+
+import { createDefaultReusableComponents, expandBpmnDiagramFlow } from "./bpmnUtils";
+import { executeSqlWithDriver, testSqlDriverConnection } from "./sqlDriver";
+import { executeMongoWithDriver, testMongoDriverConnection } from "./mongoDriver";
+
+test("expandBpmnDiagramFlow expands reusable DB actions, cross-diagram links, and guards circular loops", () => {
+  const diagrams = [
+    {
+      id: "d1",
+      name: "Alur Utama",
+      diagram: {
+        lanes: ["User", "Sistem"],
+        nodes: [
+          { id: "n1", type: "start" as const, label: "Mulai", lane: "User", x: 0, y: 0 },
+          { id: "n2", type: "call_activity" as const, label: "Panggil Sub", lane: "Sistem", x: 120, y: 0, linkedDiagramId: "d2" },
+          { id: "n3", type: "db_action" as const, label: "Hapus Draft", lane: "Sistem", x: 240, y: 0, dbOperation: "DELETE" as const, targetTable: "orders" },
+        ],
+        edges: [
+          { id: "e1", from: "n1", to: "n2" },
+          { id: "e2", from: "n2", to: "n3" },
+        ],
+      },
+    },
+    {
+      id: "d2",
+      name: "Sub Pembayaran",
+      diagram: {
+        lanes: ["Sistem"],
+        nodes: [
+          { id: "s1", type: "db_action" as const, label: "Baca Order", lane: "Sistem", x: 0, y: 0, dbOperation: "READ" as const, targetTable: "orders" },
+          // Intentional circular link back to d1
+          { id: "s2", type: "call_activity" as const, label: "Balik Utama", lane: "Sistem", x: 120, y: 0, linkedDiagramId: "d1" },
+        ],
+        edges: [{ id: "se1", from: "s1", to: "s2" }],
+      },
+    },
+  ];
+  const comps = createDefaultReusableComponents(["orders", "products"], diagrams);
+  assert.ok(comps.some((c) => c.dbOperation === "READ"));
+  assert.ok(comps.some((c) => c.dbOperation === "DELETE"));
+
+  const exp = expandBpmnDiagramFlow("d1", diagrams, comps);
+  assert.equal(exp.expandedLinksCount, 1);
+  assert.equal(exp.circularCount, 1);
+  assert.ok(exp.steps.some((s) => s.depth === 1 && s.label === "Baca Order"));
+  assert.ok(exp.steps.some((s) => s.isCircular === true));
+});
+
+test("SQLite 3 WASM driver executes GROUP BY, CTE WITH, SHOW TABLES, and UPDATE sync", async () => {
+  const [seed] = createSeedProjects();
+  const sqlSchema = parseDbml(seed.dbml);
+  const objs = createDefaultDbObjects(sqlSchema, "sql");
+
+  const ping = await testSqlDriverConnection(seed.mockData);
+  assert.equal(ping.ok, true);
+  assert.equal(ping.driver, "SQLite 3 WASM (sql.js)");
+
+  const showRes = await executeSqlWithDriver("SHOW TABLES;", seed.mockData, sqlSchema, objs);
+  assert.equal(showRes.ok, true);
+  assert.ok(showRes.rows.some((r) => r.table_name === "orders"));
+
+  const grpRes = await executeSqlWithDriver(
+    "SELECT status, COUNT(*) AS total FROM orders GROUP BY status ORDER BY total DESC;",
+    seed.mockData,
+    sqlSchema,
+    objs
+  );
+  assert.equal(grpRes.ok, true);
+  assert.ok(grpRes.rows.length > 0);
+
+  const cteRes = await executeSqlWithDriver(
+    "WITH sample AS (SELECT id, status FROM orders LIMIT 2) SELECT * FROM sample;",
+    seed.mockData,
+    sqlSchema,
+    objs
+  );
+  assert.equal(cteRes.ok, true);
+  assert.equal(cteRes.rows.length, 2);
+
+  const updRes = await executeSqlWithDriver(
+    "UPDATE orders SET status = 'completed' WHERE id = 1;",
+    seed.mockData,
+    sqlSchema,
+    objs
+  );
+  assert.equal(updRes.ok, true);
+  assert.equal(updRes.mutatedDatasets?.orders.find((o) => o.id === 1)?.status, "completed");
+});
+
+test("Mongo Engine (mingo) driver runs chained find, aggregate $group, distinct, updateMany, and deleteOne", () => {
+  const [seed] = createSeedProjects();
+
+  const ping = testMongoDriverConnection(seed.mockData);
+  assert.equal(ping.ok, true);
+  assert.equal(ping.driver, "Mongo Engine (mingo)");
+
+  const chainRes = executeMongoWithDriver(
+    'db.orders.find({}).sort({ id: -1 }).limit(3)',
+    seed.mockData
+  );
+  assert.equal(chainRes.ok, true);
+  assert.equal(chainRes.rows.length, 3);
+  assert.ok(Number(chainRes.rows[0].id) >= Number(chainRes.rows[1].id));
+
+  const grpRes = executeMongoWithDriver(
+    'db.orders.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }, { $sort: { count: -1 } }])',
+    seed.mockData
+  );
+  assert.equal(grpRes.ok, true);
+  assert.ok(grpRes.rows.length > 0);
+
+  const distRes = executeMongoWithDriver('db.orders.distinct("status")', seed.mockData);
+  assert.equal(distRes.ok, true);
+  assert.ok(distRes.rows.length > 0);
+
+  const updRes = executeMongoWithDriver(
+    'db.orders.updateMany({ id: { $lte: 2 } }, { $set: { status: "verified" } })',
+    seed.mockData
+  );
+  assert.equal(updRes.ok, true);
+  assert.equal(updRes.affectedRows, 2);
+
+  const delRes = executeMongoWithDriver('db.orders.deleteOne({ id: 1 })', seed.mockData);
+  assert.equal(delRes.ok, true);
+  assert.equal(delRes.affectedRows, 1);
+});
+
+test("bpmnListToDbml captures db_action target tables", () => {
+  const dbml = bpmnListToDbml(
+    [
+      {
+        id: "d1",
+        name: "Aksi DB",
+        diagram: {
+          lanes: ["Sistem"],
+          nodes: [
+            {
+              id: "n1",
+              type: "db_action",
+              label: "Simpan Invoice",
+              lane: "Sistem",
+              x: 40,
+              y: 40,
+              dbOperation: "CREATE",
+              targetTable: "invoices",
+            },
+          ],
+          edges: [],
+        },
+      },
+    ],
+    "Tes DB Action"
+  );
+  const parsed = parseDbml(dbml);
+  assert.equal(parsed.errors.length, 0);
+  assert.ok(parsed.tables.some((t) => t.name === "invoices"));
+});
+
 

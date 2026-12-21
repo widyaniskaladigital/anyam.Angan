@@ -355,11 +355,11 @@ export function createSeedProjects(): StudioProject[] {
     lastQueryNosql: 'db.orders.find({ "status": { "$ne": "cancelled" } })',
     erdPositions: {
       users: { x: 40, y: 40 },
-      categories: { x: 40, y: 270 },
-      products: { x: 310, y: 240 },
+      categories: { x: 40, y: 295 },
+      products: { x: 310, y: 310 },
       orders: { x: 310, y: 30 },
-      order_items: { x: 590, y: 180 },
-      payments: { x: 590, y: 20 },
+      order_items: { x: 590, y: 268 },
+      payments: { x: 590, y: 30 },
     },
     mockSettings: {
       rowCount: 8,
@@ -577,7 +577,7 @@ export function createSeedProjects(): StudioProject[] {
     lastQueryNosql: 'db.visits.find({ "status": "waiting" })',
     erdPositions: {
       patients: { x: 40, y: 40 },
-      doctors: { x: 40, y: 260 },
+      doctors: { x: 40, y: 280 },
       visits: { x: 340, y: 120 },
       prescriptions: { x: 620, y: 120 },
     },

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import JSZip from "jszip";
 import {
   Check,
@@ -83,6 +83,13 @@ export function ProjectArchitectStudio({
   const [showAddFile, setShowAddFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState("");
   const [editingFile, setEditingFile] = useState(false);
+
+  useEffect(() => {
+    if (!files.some((f) => f.path === selectedPath)) {
+      setSelectedPath(files.find((f) => f.path === "README.md")?.path || files[0]?.path || "");
+      setEditingFile(false);
+    }
+  }, [project.id, project.dbEngine, files.length]);
 
   const activeFile = files.find((f) => f.path === selectedPath) ?? files[0];
   const isCustomActive = Boolean(

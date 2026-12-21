@@ -4,6 +4,7 @@ import type {
   ProjectConfig,
   StudioProject,
 } from "../types/studio";
+import { expandBpmnDiagramFlow, exportExpandedFlowMarkdown } from "./bpmnUtils";
 import { dbmlToSql } from "./dbmlParser";
 import { exportDbObjectsAsNosql, exportDbObjectsAsSql } from "./dbObjects";
 import { datasetsToSqlInserts } from "./mockGenerator";
@@ -227,6 +228,31 @@ ${project.uiPages.map((p) => `- **${p.name}** (\`${p.route}\`)`).join("\n")}
       path: `docs/bpmn/${bSlug}.json`,
       language: "json",
       content: JSON.stringify(item, null, 2),
+    });
+  }
+
+  // Export reusable BPMN action components and expanded end-to-end flow documentation
+  if ((project.reusableComponents || []).length > 0) {
+    files.push({
+      path: "docs/bpmn/reusable-components.json",
+      language: "json",
+      content: JSON.stringify(project.reusableComponents, null, 2),
+    });
+  }
+
+  if (bpmnList.length > 0) {
+    const expandedSections = bpmnList.map((diag) => {
+      const exp = expandBpmnDiagramFlow(
+        diag.id,
+        bpmnList,
+        project.reusableComponents || []
+      );
+      return exportExpandedFlowMarkdown(diag.name, exp.steps);
+    });
+    files.push({
+      path: "docs/bpmn/expanded-flows.md",
+      language: "md",
+      content: expandedSections.join("\n---\n\n"),
     });
   }
 

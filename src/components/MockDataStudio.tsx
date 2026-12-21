@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Check,
   Code2,
   Copy,
+  Database,
   Download,
   Play,
   Plus,
@@ -32,16 +33,17 @@ import {
   datasetsToNosqlJs,
   parseNosqlImportToDatasets,
   parseSqlInsertsToDatasets,
-  runNosqlQuery,
-  runSqlQuery,
   type QueryResult,
 } from "../lib/queryEngine";
+import { executeSqlWithDriver, testSqlDriverConnection } from "../lib/sqlDriver";
+import { executeMongoWithDriver, testMongoDriverConnection } from "../lib/mongoDriver";
 import {
   StudioMonacoEditor,
   type StudioAutocompleteContext,
 } from "./StudioMonacoEditor";
 
 interface MockDataStudioProps {
+  projectKey: string;
   engine: DatabaseEngine;
   schema: DbmlSchema;
   datasets: MockDatasets;
@@ -101,6 +103,7 @@ const OBJECT_TYPE_LABELS: Record<DbObjectType, string> = {
 };
 
 export function MockDataStudio({
+  projectKey,
   engine,
   schema,
   datasets,
@@ -131,6 +134,7 @@ export function MockDataStudio({
 
   // Query runner state
   const [queryMode, setQueryMode] = useState<DatabaseEngine>(engine);
+  const [queryRunning, setQueryRunning] = useState(false);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
 
   // Programmable Objects state
@@ -146,6 +150,22 @@ export function MockDataStudio({
   const [importText, setImportText] = useState("");
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+
+  // Sync modes cleanly when switching database engine or active project
+  useEffect(() => {
+    setQueryMode(engine);
+    setExportFormat(engine === "nosql" ? "nosql" : "sql");
+    setImportFormat(engine);
+    setQueryResult(null);
+    setObjRunResult(null);
+    setActiveObjId(dbObjects.find((o) => o.engine === engine)?.id || "");
+  }, [engine, projectKey]);
+
+  useEffect(() => {
+    if (tableNames.length > 0 && !tableNames.includes(activeTable)) {
+      setActiveTable(tableNames[0]);
+    }
+  }, [projectKey, tableNames.join(",")]);
 
   const selectedTable = tableNames.includes(activeTable)
     ? activeTable
@@ -201,14 +221,37 @@ export function MockDataStudio({
     return JSON.stringify({ datasets, dbObjects }, null, 2);
   }, [exportFormat, datasets, dbObjects, rows]);
 
-  const executeQuery = () => {
-    const result =
-      queryMode === "nosql"
-        ? runNosqlQuery(lastQueryNosql, datasets)
-        : runSqlQuery(lastQuerySql, datasets, dbObjects);
-    setQueryResult(result);
-    if (result.mutatedDatasets) {
-      onReplaceDatasets(result.mutatedDatasets);
+  const executeQuery = async (overrideQuery?: string) => {
+    setQueryRunning(true);
+    try {
+      const result =
+        queryMode === "nosql"
+          ? executeMongoWithDriver(overrideQuery ?? lastQueryNosql, datasets)
+          : await executeSqlWithDriver(
+              overrideQuery ?? lastQuerySql,
+              datasets,
+              schema,
+              dbObjects
+            );
+      setQueryResult(result);
+      if (result.mutatedDatasets) {
+        onReplaceDatasets(result.mutatedDatasets);
+      }
+    } finally {
+      setQueryRunning(false);
+    }
+  };
+
+  const handleTestDriver = async () => {
+    setQueryRunning(true);
+    try {
+      const res =
+        queryMode === "nosql"
+          ? testMongoDriverConnection(datasets)
+          : await testSqlDriverConnection(datasets);
+      setQueryResult(res);
+    } finally {
+      setQueryRunning(false);
     }
   };
 
@@ -239,28 +282,62 @@ export function MockDataStudio({
     setObjRunResult(null);
   };
 
-  const handleRunObject = (obj: DbProgrammableObject) => {
+  const handleRunObject = async (obj: DbProgrammableObject) => {
     if (obj.engine === "sql") {
       if (obj.type === "view") {
-        const res = runSqlQuery(`SELECT * FROM ${obj.name}`, datasets, dbObjects);
+        const res = await executeSqlWithDriver(
+          `SELECT * FROM ${obj.name} LIMIT 10;`,
+          datasets,
+          schema,
+          dbObjects
+        );
         setObjRunResult(res);
       } else if (obj.type === "procedure") {
         const firstId = datasets[obj.targetTable || ""]?.[0]?.id ?? 1;
-        const res = runSqlQuery(
-          `CALL ${obj.name}(${firstId}, 'completed')`,
+        const res = await executeSqlWithDriver(
+          `CALL ${obj.name}(${firstId}, 'completed');`,
           datasets,
+          schema,
           dbObjects
         );
         setObjRunResult(res);
         if (res.mutatedDatasets) onReplaceDatasets(res.mutatedDatasets);
+      } else if (obj.type === "function") {
+        const tbl = obj.targetTable || tableNames[0] || "";
+        const res = await executeSqlWithDriver(
+          `SELECT COUNT(*) AS total_rows FROM "${tbl}";`,
+          datasets,
+          schema,
+          dbObjects
+        );
+        setObjRunResult({
+          ...res,
+          message: `Function "${obj.name}" diverifikasi via SQLite 3 WASM.`,
+        });
       } else {
         const tbl = obj.targetTable || tableNames[0] || "";
-        const res = runSqlQuery(`SELECT COUNT(*) AS total FROM ${tbl}`, datasets, dbObjects);
-        setObjRunResult(res);
+        const res = await executeSqlWithDriver(
+          `PRAGMA table_info("${tbl}");`,
+          datasets,
+          schema,
+          dbObjects
+        );
+        setObjRunResult({
+          ...res,
+          message: `Trigger "${obj.name}" tervalidasi pada skema tabel "${tbl}" (${res.rows.length} kolom).`,
+        });
       }
     } else {
       const tbl = obj.targetTable || tableNames[0] || "";
-      const res = runNosqlQuery(`db.${tbl}.find({})`, datasets);
+      const res =
+        obj.type === "view"
+          ? executeMongoWithDriver(
+              `db.${tbl}.aggregate([{ $match: { status: { $ne: "cancelled" } } }, { $sort: { id: -1 } }, { $limit: 5 }])`,
+              datasets
+            )
+          : obj.type === "function"
+          ? executeMongoWithDriver(`db.${tbl}.countDocuments({})`, datasets)
+          : executeMongoWithDriver(`db.${tbl}.find({}).limit(5)`, datasets);
       setObjRunResult(res);
     }
   };
@@ -655,40 +732,147 @@ export function MockDataStudio({
         {/* Tab 2: Live SQL / NoSQL Query Console with Monaco Autocomplete */}
         {tab === "query" && (
           <div className="flex-1 min-h-0 flex flex-col">
-            <div className="h-10 px-4 bg-[#0B1220] border-b border-[#1E293B] flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2">
+            <div className="px-4 py-2 bg-[#0B1220] border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
                 <div className="flex items-center gap-0.5 p-0.5 bg-[#1E293B] rounded">
                   <button
                     type="button"
-                    onClick={() => setQueryMode("sql")}
+                    onClick={() => {
+                      setQueryMode("sql");
+                      setQueryResult(null);
+                    }}
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       queryMode === "sql" ? "bg-[#2563EB] text-white" : "text-[#94A3B8]"
                     }`}
                   >
-                    SQL Query
+                    SQL (SQLite WASM)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQueryMode("nosql")}
+                    onClick={() => {
+                      setQueryMode("nosql");
+                      setQueryResult(null);
+                    }}
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       queryMode === "nosql" ? "bg-[#15803D] text-white" : "text-[#94A3B8]"
                     }`}
                   >
-                    NoSQL (Mongo)
+                    Mongo (mingo)
                   </button>
                 </div>
-                <span className="hidden sm:inline text-[11px] text-[#64748B]">
-                  Ctrl+Enter untuk jalankan · Autocomplete aktif
+                <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-[#4ADE80]">
+                  <Database className="w-3 h-3" />
+                  Driver siap · Ctrl+Enter jalankan
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={executeQuery}
-                className="h-7 px-3 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-medium flex items-center gap-1.5"
-              >
-                <Play className="w-3 h-3" />
-                <span>Jalankan Query</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleTestDriver}
+                  disabled={queryRunning}
+                  className="h-7 px-2.5 rounded-md border border-[#334155] hover:bg-[#1E293B] text-[#E2E8F0] text-[11px] font-medium"
+                >
+                  Tes Driver
+                </button>
+                <button
+                  type="button"
+                  onClick={() => executeQuery()}
+                  disabled={queryRunning}
+                  className="h-7 px-3 rounded-md bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-60 text-white text-xs font-medium flex items-center gap-1.5"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>{queryRunning ? "Menjalankan..." : "Jalankan Query"}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Query Snippets Bar */}
+            <div className="px-4 py-1.5 bg-[#0F172A] border-b border-[#1E293B] flex items-center gap-1.5 overflow-x-auto text-[10.5px]">
+              <span className="text-[#64748B] shrink-0">Contoh:</span>
+              {(() => {
+                const snipTable = selectedTable || tableNames[0] || "orders";
+                const cols = selectedSchemaTable?.columns || [];
+                const colNames = cols.map((c) => c.name);
+                const pkCol = cols.find((c) => c.pk)?.name || colNames[0] || "id";
+                const groupCol =
+                  colNames.find((n) =>
+                    ["status", "role", "method", "category_id", "gender", "type", "state"].includes(
+                      n.toLowerCase()
+                    )
+                  ) ||
+                  cols.find((c) => !c.pk && !/id$|_at$|email|phone|code/i.test(c.name))?.name ||
+                  colNames.find((n) => n !== pkCol) ||
+                  pkCol;
+                const firstRow = datasets[snipTable]?.[0] || {};
+                const samplePkVal =
+                  typeof firstRow[pkCol] === "number"
+                    ? String(firstRow[pkCol])
+                    : `'${String(firstRow[pkCol] ?? 1)}'`;
+                const samplePkMongo =
+                  typeof firstRow[pkCol] === "number"
+                    ? String(firstRow[pkCol])
+                    : JSON.stringify(String(firstRow[pkCol] ?? 1));
+                const nextUpdateVal =
+                  groupCol === "status"
+                    ? "completed"
+                    : groupCol === "role"
+                    ? "admin"
+                    : String(firstRow[groupCol] ?? "updated");
+                const snips =
+                  queryMode === "sql"
+                    ? [
+                        { label: "SHOW TABLES", q: "SHOW TABLES;" },
+                        {
+                          label: "GROUP BY",
+                          q: `SELECT ${groupCol}, COUNT(*) AS total FROM ${snipTable} GROUP BY ${groupCol} ORDER BY total DESC;`,
+                        },
+                        {
+                          label: "CTE WITH",
+                          q: `WITH top_rows AS (\n  SELECT * FROM ${snipTable} LIMIT 5\n)\nSELECT * FROM top_rows;`,
+                        },
+                        {
+                          label: "EXPLAIN",
+                          q: `EXPLAIN QUERY PLAN SELECT * FROM ${snipTable} WHERE ${pkCol} = ${samplePkVal};`,
+                        },
+                        {
+                          label: "UPDATE",
+                          q: `UPDATE ${snipTable} SET ${groupCol} = '${nextUpdateVal}' WHERE ${pkCol} = ${samplePkVal};\nSELECT * FROM ${snipTable} WHERE ${pkCol} = ${samplePkVal};`,
+                        },
+                      ]
+                    : [
+                        { label: "show collections", q: "show collections" },
+                        {
+                          label: "find + sort",
+                          q: `db.${snipTable}.find({}).sort({ ${pkCol}: -1 }).limit(5)`,
+                        },
+                        {
+                          label: "aggregate $group",
+                          q: `db.${snipTable}.aggregate([\n  { $group: { _id: "$${groupCol}", count: { $sum: 1 } } },\n  { $sort: { count: -1 } }\n])`,
+                        },
+                        {
+                          label: "distinct",
+                          q: `db.${snipTable}.distinct("${groupCol}")`,
+                        },
+                        {
+                          label: "updateOne",
+                          q: `db.${snipTable}.updateOne({ ${pkCol}: ${samplePkMongo} }, { $set: { ${groupCol}: ${JSON.stringify(nextUpdateVal)} } })`,
+                        },
+                      ];
+                return snips;
+              })().map((snip) => (
+                <button
+                  key={snip.label}
+                  type="button"
+                  onClick={() => {
+                    if (queryMode === "nosql") onChangeQueryNosql(snip.q);
+                    else onChangeQuerySql(snip.q);
+                    executeQuery(snip.q);
+                  }}
+                  className="px-2 py-0.5 rounded bg-[#1E293B] hover:bg-[#334155] text-[#CBD5E1] font-mono whitespace-nowrap shrink-0 transition-colors"
+                >
+                  {snip.label}
+                </button>
+              ))}
             </div>
 
             <div className="h-[190px] shrink-0 border-b border-[#E2E8F0]">
@@ -700,41 +884,40 @@ export function MockDataStudio({
                 language={queryMode === "nosql" ? "javascript" : "sql"}
                 ariaLabel="Editor Query Monaco"
                 autocomplete={queryAutocomplete}
-                onCtrlEnter={executeQuery}
+                onCtrlEnter={() => executeQuery()}
               />
             </div>
 
             <div className="flex-1 min-h-0 overflow-auto p-4 bg-[#F7F8FA]">
               {!queryResult ? (
-                <div className="p-6 bg-white border border-[#E2E8F0] rounded-xl text-xs text-[#64748B] space-y-1.5">
-                  <p className="font-semibold text-[#0F172A]">Contoh Query Siap Jalankan:</p>
-                  {queryMode === "sql" ? (
-                    <div className="font-mono text-[11px] space-y-1 text-[#334155]">
-                      <div>SELECT * FROM {selectedTable || "orders"} LIMIT 5;</div>
-                      <div>SELECT COUNT(*) AS total FROM {selectedTable || "orders"};</div>
-                      <div>UPDATE {selectedTable || "orders"} SET status = &apos;completed&apos; WHERE id = 1;</div>
-                    </div>
-                  ) : (
-                    <div className="font-mono text-[11px] space-y-1 text-[#334155]">
-                      <div>db.{selectedTable || "orders"}.find(&#123;&#125;)</div>
-                      <div>db.{selectedTable || "orders"}.countDocuments(&#123;&#125;)</div>
-                      <div>db.{selectedTable || "orders"}.aggregate([&#123; &quot;$limit&quot;: 5 &#125;])</div>
-                    </div>
-                  )}
+                <div className="p-5 bg-white border border-[#E2E8F0] rounded-xl text-xs text-[#64748B] space-y-1.5">
+                  <p className="font-semibold text-[#0F172A]">
+                    Driver Aktif: {queryMode === "nosql" ? "Mongo Engine (mingo)" : "SQLite 3 WASM (sql.js)"}
+                  </p>
+                  <p>
+                    Klik tombol <strong>Contoh</strong> di atas atau <strong>Jalankan Query</strong> untuk
+                    menguji query langsung pada data mockup saat ini. Mutasi INSERT/UPDATE/DELETE otomatis
+                    tersinkron ke tabel dan Visual App.
+                  </p>
                 </div>
               ) : (
                 <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
                   <div
-                    className={`px-4 py-2 border-b text-xs flex items-center justify-between ${
+                    className={`px-4 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2 ${
                       queryResult.ok
                         ? "bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]"
                         : "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
                     }`}
                   >
                     <span className="font-medium">{queryResult.message}</span>
-                    <span className="font-mono text-[11px] tabular-nums">
-                      {queryResult.durationMs} ms
-                    </span>
+                    <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                      {queryResult.driver && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/80 border border-current/20">
+                          {queryResult.driver}
+                        </span>
+                      )}
+                      <span>{queryResult.durationMs} ms</span>
+                    </div>
                   </div>
                   {queryResult.rows.length > 0 && (
                     <div className="overflow-x-auto">

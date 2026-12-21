@@ -122,11 +122,30 @@ export function DbmlStudio({
     };
   }, [engine, schema, dbObjects]);
 
+  const nosqlFieldTypes = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (engine !== "nosql") return map;
+    try {
+      const doc = JSON.parse(nosqlSchema) as {
+        collections?: Record<string, { fields?: Record<string, { type?: string } | string> }>;
+      };
+      for (const [colName, colDef] of Object.entries(doc.collections || {})) {
+        for (const [fName, fDef] of Object.entries(colDef?.fields || {})) {
+          const key = `${colName}.${fName === "_id" ? "id" : fName}`;
+          map[key] = typeof fDef === "string" ? fDef : fDef?.type || "string";
+        }
+      }
+    } catch {
+      // Ignore while user types invalid JSON
+    }
+    return map;
+  }, [engine, nosqlSchema]);
+
   const getPos = (tableName: string, idx: number) => {
     if (erdPositions[tableName]) return erdPositions[tableName];
     const col = idx % 3;
     const row = Math.floor(idx / 3);
-    return { x: 40 + col * 276, y: 36 + row * 236 };
+    return { x: 40 + col * 278, y: 36 + row * 292 };
   };
 
   const autoArrange = () => {
@@ -134,7 +153,7 @@ export function DbmlStudio({
     schema.tables.forEach((t, idx) => {
       const col = idx % 3;
       const row = Math.floor(idx / 3);
-      next[t.name] = { x: 36 + col * 274, y: 36 + row * 236 };
+      next[t.name] = { x: 36 + col * 278, y: 36 + row * 292 };
     });
     onChangePositions(next);
   };
@@ -150,8 +169,8 @@ export function DbmlStudio({
         onChangePositions({
           ...erdPositions,
           [collectionName]: {
-            x: 40 + (schema.tables.length % 3) * 274,
-            y: 36 + Math.floor(schema.tables.length / 3) * 236,
+            x: 40 + (schema.tables.length % 3) * 278,
+            y: 36 + Math.floor(schema.tables.length / 3) * 292,
           },
         });
       }
@@ -162,8 +181,8 @@ export function DbmlStudio({
         onChangePositions({
           ...erdPositions,
           [tableName]: {
-            x: 40 + (schema.tables.length % 3) * 274,
-            y: 36 + Math.floor(schema.tables.length / 3) * 236,
+            x: 40 + (schema.tables.length % 3) * 278,
+            y: 36 + Math.floor(schema.tables.length / 3) * 292,
           },
         });
       }
@@ -703,7 +722,9 @@ export function DbmlStudio({
                                   </span>
                                 </span>
                                 <span className="text-[10px] font-mono text-[#64748B] shrink-0">
-                                  {col.type}
+                                  {engine === "nosql"
+                                    ? nosqlFieldTypes[`${table.name}.${col.name}`] || col.type
+                                    : col.type}
                                 </span>
                               </div>
                             );

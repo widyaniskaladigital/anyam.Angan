@@ -7,9 +7,30 @@ export type BpmnNodeType =
   | "end"
   | "task"
   | "service"
+  | "call_activity"
+  | "db_action"
+  | "link_event"
+  | "subprocess"
   | "gateway"
+  | "parallel_gateway"
+  | "timer_event"
+  | "message_event"
   | "datastore"
   | "note";
+
+export type DbActionOp = "READ" | "CREATE" | "UPDATE" | "DELETE" | "QUERY";
+
+export interface BpmnReusableComponent {
+  id: string;
+  name: string;
+  category: "db" | "auth" | "notification" | "custom";
+  nodeType: BpmnNodeType;
+  dbOperation?: DbActionOp;
+  targetTable?: string;
+  linkedDiagramId?: string;
+  queryTemplate?: string;
+  description?: string;
+}
 
 export interface BpmnNode {
   id: string;
@@ -19,6 +40,12 @@ export interface BpmnNode {
   x: number;
   y: number;
   description?: string;
+  linkedDiagramId?: string;
+  reusableRefId?: string;
+  dbOperation?: DbActionOp;
+  targetTable?: string;
+  queryTemplate?: string;
+  linkTargetNodeId?: string;
 }
 
 export interface BpmnEdge {
@@ -228,6 +255,7 @@ export interface StudioProject {
   uiPages: UiPage[];
   projectConfig: ProjectConfig;
   customFiles?: GeneratedFile[];
+  reusableComponents?: BpmnReusableComponent[];
 }
 
 export interface AiStatus {

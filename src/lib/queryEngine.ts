@@ -4,6 +4,8 @@ import type {
   MockRow,
 } from "../types/studio";
 
+import { executeMongoWithDriver } from "./mongoDriver";
+
 export interface QueryResult {
   ok: boolean;
   message: string;
@@ -12,6 +14,7 @@ export interface QueryResult {
   affectedRows?: number;
   durationMs: number;
   mutatedDatasets?: MockDatasets;
+  driver?: string;
 }
 
 function unquote(val: string): string {
@@ -469,8 +472,13 @@ function matchesMongoFilter(doc: MockRow, filter: Record<string, unknown>): bool
   return true;
 }
 
-/** Safe, eval-free MongoDB-style NoSQL query executor over MockDatasets */
+/** Real MongoDB query executor delegated to mingo driver (zero eval) */
 export function runNosqlQuery(rawQuery: string, datasets: MockDatasets): QueryResult {
+  return executeMongoWithDriver(rawQuery, datasets);
+}
+
+/** Legacy helper kept for reference only */
+function _unusedLegacyNosql(rawQuery: string, datasets: MockDatasets): QueryResult {
   const t0 = performance.now();
   const q = rawQuery.replace(/\/\/[^\n]*/g, "").trim().replace(/;+$/, "").trim();
   const m = q.match(/^db\.([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\(([\s\S]*)\)$/);

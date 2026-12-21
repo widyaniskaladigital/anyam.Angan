@@ -425,10 +425,21 @@ export function bpmnToDbml(bpmn: BpmnDiagram, projectName: string): string {
   lines.push("}");
   lines.push("");
 
-  // Derive entity tables from datastore nodes + key tasks
+  // Derive entity tables from datastore nodes + db_action target tables
   const dataStores = bpmn.nodes.filter((n) => n.type === "datastore");
+  const dbActionTables = bpmn.nodes
+    .filter((n) => n.type === "db_action" && n.targetTable)
+    .map((n) => ({
+      name: sanitizeDbmlIdentifier(n.targetTable || ""),
+      note: n.description || `${n.dbOperation || "DB"}: ${n.label}`,
+    }));
   const tasks = bpmn.nodes.filter(
-    (n) => n.type === "task" || n.type === "service"
+    (n) =>
+      n.type === "task" ||
+      n.type === "service" ||
+      n.type === "db_action" ||
+      n.type === "call_activity" ||
+      n.type === "subprocess"
   );
 
   const createdTables = new Set<string>(["users"]);
@@ -451,11 +462,28 @@ export function bpmnToDbml(bpmn: BpmnDiagram, projectName: string): string {
     refs.push(`Ref: ${tName}.user_id > users.id`);
   }
 
-  // Ensure a workflow_logs table capturing BPMN task execution
+  for (const act of dbActionTables) {
+    if (!act.name || createdTables.has(act.name)) continue;
+    createdTables.add(act.name);
+    lines.push(`Table ${act.name} {`);
+    lines.push("  id int [pk, increment]");
+    lines.push("  user_id int [not null]");
+    lines.push("  reference_code varchar(40) [unique, not null]");
+    lines.push(`  status varchar(32) [not null, default: 'active']`);
+    lines.push(`  notes text [note: '${act.note.replace(/'/g, "")}']`);
+    lines.push("  created_at timestamp [default: `now()`]");
+    lines.push("}");
+    lines.push("");
+    refs.push(`Ref: ${act.name}.user_id > users.id`);
+  }
+
+  // Ensure a process_logs table capturing BPMN task execution
   if (!createdTables.has("process_logs")) {
     createdTables.add("process_logs");
     const primaryTarget =
-      dataStores.length > 0 ? toSnakeCase(dataStores[0].label.replace(/^db\s*/i, "")) : null;
+      dataStores.length > 0
+        ? toSnakeCase(dataStores[0].label.replace(/^db\s*/i, ""))
+        : dbActionTables[0]?.name || null;
     lines.push("Table process_logs {");
     lines.push("  id int [pk, increment]");
     lines.push("  actor_id int [not null]");
@@ -465,7 +493,7 @@ export function bpmnToDbml(bpmn: BpmnDiagram, projectName: string): string {
     }
     lines.push(
       `  step_name varchar(120) [not null, note: 'Tahap: ${tasks
-        .slice(0, 4)
+        .slice(0, 6)
         .map((t) => t.label.replace(/'/g, ""))
         .join(", ")}']`
     );
@@ -476,8 +504,8 @@ export function bpmnToDbml(bpmn: BpmnDiagram, projectName: string): string {
     refs.push("Ref: process_logs.actor_id > users.id");
   }
 
-  // If no data store existed, create a main domain record table
-  if (dataStores.length === 0) {
+  // If no data store or db_action existed, create a main domain record table
+  if (dataStores.length === 0 && dbActionTables.length === 0) {
     lines.push("Table transactions {");
     lines.push("  id int [pk, increment]");
     lines.push("  user_id int [not null]");
