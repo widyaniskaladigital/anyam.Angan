@@ -4,6 +4,13 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import {
+  DEFAULT_AI_SETTINGS,
+  parseExtraParamsJson,
+  sanitizeLanguageTag,
+  validateExternalEndpointUrl,
+  type ServerAiSettings,
+} from "./src/lib/aiSettingsUtils.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,6 +20,51 @@ const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-helium",
   "gemini-3.5-flash-lite",
 ]);
+const ALLOWED_GEMINI_VOICES = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
+
+let serverAiSettings: ServerAiSettings = structuredClone(DEFAULT_AI_SETTINGS);
+
+function buildCustomAuthHeaders(
+  headerType: "bearer" | "x-api-key",
+  apiKey: string | undefined
+): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const cleanKey = apiKey?.trim();
+  if (!cleanKey) return headers;
+  if (headerType === "x-api-key") {
+    headers["x-api-key"] = cleanKey;
+  } else {
+    headers.Authorization = `Bearer ${cleanKey}`;
+  }
+  return headers;
+}
+
+function getAiStatusPayload() {
+  const geminiConfigured = Boolean(getGeminiClient());
+  const openaiConfigured = Boolean(process.env.OPENAI_API_KEY?.trim());
+  const customAiKeyConfigured = Boolean(process.env.CUSTOM_AI_API_KEY?.trim());
+  const customTtsKeyConfigured = Boolean(process.env.CUSTOM_TTS_API_KEY?.trim());
+  const baseUrl = getSafeOpenAiBaseUrl();
+  let openaiBaseHost: string | null = null;
+  if (baseUrl) {
+    try {
+      openaiBaseHost = new URL(baseUrl).host;
+    } catch {
+      openaiBaseHost = null;
+    }
+  }
+  return {
+    geminiConfigured,
+    openaiConfigured,
+    customAiKeyConfigured,
+    customTtsKeyConfigured,
+    openaiModel: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
+    openaiBaseHost,
+    defaultProvider: "gemini" as const,
+    defaultGeminiModel: "gemini-helium",
+    settings: serverAiSettings,
+  };
+}
 
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -91,8 +143,26 @@ Jika mode "apply", kembalikan JSON murni berupa objek mapping nama tabel ke arra
 Pastikan Foreign Key konsisten antar tabel dan gunakan nama/konteks Indonesia yang natural.
 Jika mode "chat", jawab ringkas dalam Bahasa Indonesia.`,
 
-  ui: `Anda adalah product designer senior seperti Figma & sistem desain modern.
-Jika mode "apply", kembalikan JSON murni berupa daftar komponen layar untuk kanvas visual:
+  ui: `Anda adalah arsitek sistem desain & frontend senior (ahli Design System, React/Next.js/Vue/Nuxt/SvelteKit/Angular/Astro, Tailwind/Bootstrap/Bulma/Pico/Custom CSS, dan GrapesJS).
+Jika mode "apply":
+1) Jika pengguna meminta membuat landasan komponen reusable / base template / dokumentasi komponen, kembalikan JSON murni:
+{
+  "summary": "ringkasan komponen reusable yang dibuat",
+  "uiComponents": [
+    {
+      "id": "uic_custom_1",
+      "name": "NamaKomponenPascalCase",
+      "category": "layout|navigation|data-display|form|feedback|auth|custom",
+      "description": "fungsi singkat komponen",
+      "documentation": "panduan penggunaan, aksesibilitas, dan contoh",
+      "props": [{ "name": "title", "type": "string", "defaultValue": "Judul", "required": true, "description": "Keterangan prop" }],
+      "baseHtml": "<section class=\\"rk-card\\"><h3 class=\\"rk-title\\">{{title}}</h3></section>",
+      "baseCss": "",
+      "baseTsx": "import React from 'react';\\nexport function NamaKomponenPascalCase({ title = 'Judul' }: { title?: string }) { return <section className='rk-card'><h3 className='rk-title'>{title}</h3></section>; }"
+    }
+  ]
+}
+2) Jika pengguna meminta tata letak halaman, kembalikan JSON murni:
 {
   "summary": "ringkasan rancangan layar",
   "pageName": "Nama Halaman",
@@ -109,7 +179,7 @@ Jika mode "apply", kembalikan JSON murni berupa daftar komponen layar untuk kanv
     }
   ]
 }
-Jika mode "chat", berikan saran UX/UI praktis dan ringkas dalam Bahasa Indonesia.`,
+Jika mode "chat", berikan saran UX/UI & design system praktis dalam Bahasa Indonesia.`,
 
   project: `Anda adalah principal software architect yang ahli memilih arsitektur folder, strategi testing, keamanan OWASP, dan CI/CD version control.
 Jika mode "apply", kembalikan JSON murni:
@@ -255,39 +325,241 @@ async function callOpenAiCompatible(params: {
   return { text, modelUsed: data.model || chosenModel };
 }
 
+async function callCustomGenerateEndpoint(params: {
+  systemInstruction: string;
+  input: string;
+  wantJson: boolean;
+  modelOverride?: string;
+}) {
+  const custom = serverAiSettings.generate.custom;
+  const urlCheck = validateExternalEndpointUrl(custom.endpointUrl);
+  if (!urlCheck.ok) {
+    const err = new Error(urlCheck.error) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const extraCheck = parseExtraParamsJson(custom.extraParamsJson);
+  if (!extraCheck.ok) {
+    const err = new Error(extraCheck.error) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const chosenModel = (params.modelOverride || custom.model || "custom-model").trim().slice(0, 120);
+  const headers = buildCustomAuthHeaders(custom.headerType, process.env.CUSTOM_AI_API_KEY);
+  const payload: Record<string, unknown> = {
+    ...extraCheck.params,
+    model: chosenModel,
+    messages: [
+      { role: "system", content: params.systemInstruction },
+      { role: "user", content: params.input },
+    ],
+    ...(params.wantJson ? { response_format: { type: "json_object" } } : {}),
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(urlCheck.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      const err = new Error(
+        `Endpoint AI custom mengembalikan status ${response.status}. ${errBody.slice(0, 180)}`
+      ) as Error & { status?: number };
+      err.status = response.status >= 400 && response.status < 600 ? response.status : 502;
+      throw err;
+    }
+    const rawContentType = response.headers.get("content-type") || "";
+    if (!rawContentType.includes("json")) {
+      const plain = (await response.text()).trim();
+      if (!plain) throw new Error("Respons dari endpoint AI custom kosong.");
+      return { text: plain, modelUsed: chosenModel };
+    }
+    const data = (await response.json()) as Record<string, unknown>;
+    const openAiText = (data.choices as Array<{ message?: { content?: string } }> | undefined)?.[0]?.message?.content;
+    const textCandidate =
+      openAiText ||
+      (typeof data.output_text === "string" ? data.output_text : "") ||
+      (typeof data.text === "string" ? data.text : "") ||
+      (typeof data.response === "string" ? data.response : "");
+    const text = String(textCandidate || "").trim();
+    if (!text) {
+      throw new Error("Format respons JSON dari endpoint AI custom tidak berisi teks output.");
+    }
+    return {
+      text,
+      modelUsed: typeof data.model === "string" ? data.model : chosenModel,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callCustomTtsEndpoint(text: string, voice: string, language: string) {
+  const custom = serverAiSettings.tts.custom;
+  const urlCheck = validateExternalEndpointUrl(custom.endpointUrl);
+  if (!urlCheck.ok) {
+    const err = new Error(urlCheck.error) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const extraCheck = parseExtraParamsJson(custom.extraParamsJson);
+  if (!extraCheck.ok) {
+    const err = new Error(extraCheck.error) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const chosenVoice = (voice || custom.voice || "Kore").trim().slice(0, 80);
+  const chosenModel = (custom.model || "custom-tts").trim().slice(0, 120);
+  const headers = buildCustomAuthHeaders(custom.headerType, process.env.CUSTOM_TTS_API_KEY);
+  const payload: Record<string, unknown> = {
+    ...extraCheck.params,
+    model: chosenModel,
+    input: text,
+    text,
+    voice: chosenVoice,
+    language,
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 14000);
+  try {
+    const response = await fetch(urlCheck.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      const err = new Error(
+        `Endpoint TTS custom mengembalikan status ${response.status}. ${errBody.slice(0, 180)}`
+      ) as Error & { status?: number };
+      err.status = response.status >= 400 && response.status < 600 ? response.status : 502;
+      throw err;
+    }
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (contentType.startsWith("audio/") || contentType.includes("octet-stream")) {
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (!buf.length) throw new Error("Audio dari endpoint TTS custom kosong.");
+      return {
+        mimeType: contentType.startsWith("audio/") ? contentType.split(";")[0] : "audio/mpeg",
+        data: buf.toString("base64"),
+        model: chosenModel,
+      };
+    }
+    const json = (await response.json()) as Record<string, unknown>;
+    const audioData =
+      (typeof json.data === "string" && json.data) ||
+      (typeof json.audioBase64 === "string" && json.audioBase64) ||
+      (typeof json.audio === "string" && json.audio) ||
+      "";
+    if (!audioData) {
+      throw new Error("Respons JSON endpoint TTS custom tidak berisi field audio/data base64.");
+    }
+    return {
+      mimeType: typeof json.mimeType === "string" ? json.mimeType : "audio/wav",
+      data: audioData,
+      model: typeof json.model === "string" ? json.model : chosenModel,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/ai/status", (_req, res) => {
-    const geminiConfigured = Boolean(getGeminiClient());
-    const openaiConfigured = Boolean(process.env.OPENAI_API_KEY?.trim());
-    const baseUrl = getSafeOpenAiBaseUrl();
-    let openaiBaseHost: string | null = null;
-    if (baseUrl) {
-      try {
-        openaiBaseHost = new URL(baseUrl).host;
-      } catch {
-        openaiBaseHost = null;
-      }
-    }
-    res.json({
-      geminiConfigured,
-      openaiConfigured,
-      openaiModel: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
-      openaiBaseHost,
-      defaultProvider: "gemini",
-      defaultGeminiModel: "gemini-helium",
+    res.json(getAiStatusPayload());
+  });
+
+  app.get("/api/ai/settings", (_req, res) => {
+    res.json(getAiStatusPayload());
+  });
+
+  app.put("/api/ai/settings", (req, res) => {
+    const body = req.body ?? {};
+    const gen = body.generate ?? {};
+    const tts = body.tts ?? {};
+
+    const genProvider =
+      gen.provider === "openai" || gen.provider === "custom" ? gen.provider : "gemini";
+    const genCustomUrl = validateExternalEndpointUrl(String(gen.custom?.endpointUrl || ""), {
+      allowEmpty: genProvider !== "custom",
     });
+    if (!genCustomUrl.ok) {
+      return res.status(400).json({ error: `AI Generate: ${genCustomUrl.error}` });
+    }
+    const genCustomExtra = parseExtraParamsJson(String(gen.custom?.extraParamsJson || "{}"));
+    if (!genCustomExtra.ok) {
+      return res.status(400).json({ error: `AI Generate: ${genCustomExtra.error}` });
+    }
+
+    const ttsProvider =
+      tts.provider === "custom" || tts.provider === "browser" ? tts.provider : "gemini";
+    const ttsCustomUrl = validateExternalEndpointUrl(String(tts.custom?.endpointUrl || ""), {
+      allowEmpty: ttsProvider !== "custom",
+    });
+    if (!ttsCustomUrl.ok) {
+      return res.status(400).json({ error: `AI TTS: ${ttsCustomUrl.error}` });
+    }
+    const ttsCustomExtra = parseExtraParamsJson(String(tts.custom?.extraParamsJson || "{}"));
+    if (!ttsCustomExtra.ok) {
+      return res.status(400).json({ error: `AI TTS: ${ttsCustomExtra.error}` });
+    }
+
+    serverAiSettings = {
+      generate: {
+        provider: genProvider,
+        geminiModel: ALLOWED_GEMINI_MODELS.has(String(gen.geminiModel))
+          ? String(gen.geminiModel)
+          : "gemini-helium",
+        openaiModel: String(gen.openaiModel || "gpt-4o-mini").trim().slice(0, 120) || "gpt-4o-mini",
+        custom: {
+          endpointUrl: genCustomUrl.url,
+          model: String(gen.custom?.model || "").trim().slice(0, 120),
+          headerType: gen.custom?.headerType === "x-api-key" ? "x-api-key" : "bearer",
+          extraParamsJson: genCustomExtra.normalized,
+        },
+      },
+      tts: {
+        provider: ttsProvider,
+        geminiVoice: ALLOWED_GEMINI_VOICES.has(String(tts.geminiVoice))
+          ? String(tts.geminiVoice)
+          : "Kore",
+        language: sanitizeLanguageTag(String(tts.language || "id-ID")),
+        custom: {
+          endpointUrl: ttsCustomUrl.url,
+          model: String(tts.custom?.model || "").trim().slice(0, 120),
+          voice: String(tts.custom?.voice || "Kore").trim().slice(0, 80) || "Kore",
+          headerType: tts.custom?.headerType === "x-api-key" ? "x-api-key" : "bearer",
+          extraParamsJson: ttsCustomExtra.normalized,
+        },
+      },
+    };
+
+    return res.json(getAiStatusPayload());
   });
 
   app.post("/api/ai/assist", async (req, res) => {
     try {
       const body = req.body ?? {};
-      const provider = body.provider === "openai" ? "openai" : "gemini";
+      const requestedProvider =
+        body.provider === "openai" || body.provider === "custom" || body.provider === "gemini"
+          ? body.provider
+          : serverAiSettings.generate.provider;
       const step = String(body.step || "bpmn");
       const mode = body.mode === "apply" ? "apply" : "chat";
-      const model = typeof body.model === "string" ? body.model.slice(0, 120) : "gemini-helium";
+      const model =
+        typeof body.model === "string" && body.model.trim()
+          ? body.model.slice(0, 120)
+          : serverAiSettings.generate.geminiModel;
       const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 4000) : "";
       const context = typeof body.context === "string" ? body.context.slice(0, 12000) : "";
 
@@ -304,7 +576,14 @@ async function startServer() {
 
       const input = `Konteks proyek saat ini:\n${context}\n\nPermintaan pengguna:\n${prompt}`;
       const result =
-        provider === "openai"
+        requestedProvider === "custom"
+          ? await callCustomGenerateEndpoint({
+              modelOverride: model,
+              systemInstruction,
+              input,
+              wantJson: mode === "apply",
+            })
+          : requestedProvider === "openai"
           ? await callOpenAiCompatible({
               model,
               systemInstruction,
@@ -320,7 +599,7 @@ async function startServer() {
 
       const structured = mode === "apply" ? extractJsonObject(result.text) : null;
       return res.json({
-        provider,
+        provider: requestedProvider,
         model: result.modelUsed,
         mode,
         text: structured && typeof structured.summary === "string" ? structured.summary : result.text,
@@ -528,28 +807,55 @@ async function startServer() {
     }
   }
 
-  // Synthesize natural WAV audio using Gemini 3.8 Flash TTS (v1beta) with fallback
+  // Synthesize natural WAV audio using Gemini 3.8 Flash TTS (default) or configured custom TTS endpoint
   app.post("/api/ai/tts", async (req, res) => {
     try {
+      const body = req.body ?? {};
+      const text = typeof body.text === "string" ? body.text.trim().slice(0, 1200) : "";
+      if (!text) {
+        return res.status(400).json({ error: "Teks narasi TTS tidak boleh kosong." });
+      }
+      const requestedProvider =
+        body.provider === "custom" || body.provider === "gemini" || body.provider === "browser"
+          ? body.provider
+          : serverAiSettings.tts.provider;
+      const language = sanitizeLanguageTag(
+        typeof body.language === "string" ? body.language : serverAiSettings.tts.language
+      );
+
+      if (requestedProvider === "browser") {
+        return res.status(400).json({
+          error: "Mode suara Chrome (Gratis) dijalankan langsung di browser tanpa melalui server.",
+        });
+      }
+
+      if (requestedProvider === "custom") {
+        const customVoice =
+          typeof body.voice === "string" && body.voice.trim()
+            ? body.voice.trim().slice(0, 80)
+            : serverAiSettings.tts.custom.voice;
+        const result = await callCustomTtsEndpoint(text, customVoice, language);
+        return res.json({
+          mimeType: result.mimeType,
+          data: result.data,
+          cached: false,
+          voice: customVoice,
+          language,
+          model: result.model,
+          provider: "custom",
+        });
+      }
+
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
         return res.status(400).json({
           error:
-            "GEMINI_API_KEY belum tersedia di server. Gunakan opsi TTS Chrome Gratis atau periksa Settings > Secrets.",
+            "GEMINI_API_KEY belum tersedia di server. Gunakan opsi TTS Chrome Gratis atau konfigurasi endpoint TTS custom.",
         });
       }
-      const body = req.body ?? {};
-      const text = typeof body.text === "string" ? body.text.trim().slice(0, 1200) : "";
-      const allowedVoices = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
-      const voice = allowedVoices.has(String(body.voice)) ? String(body.voice) : "Kore";
-      const language =
-        typeof body.language === "string" && /^[a-z]{2}(-[A-Z]{2})?$/.test(body.language.trim())
-          ? body.language.trim()
-          : "id-ID";
-
-      if (!text) {
-        return res.status(400).json({ error: "Teks narasi TTS tidak boleh kosong." });
-      }
+      const voice = ALLOWED_GEMINI_VOICES.has(String(body.voice))
+        ? String(body.voice)
+        : serverAiSettings.tts.geminiVoice;
 
       const result = await synthesizeIndonesianTts(text, voice, language);
       return res.json({
@@ -559,13 +865,14 @@ async function startServer() {
         voice,
         language,
         model: result.model,
+        provider: "gemini",
       });
     } catch (err: unknown) {
       const e = err as Error & { status?: number };
       const status = e?.status || 500;
       const msg =
         status === 429 || /429|quota|rate/i.test(e?.message || "")
-          ? "Batas kuota suara Gemini AI TTS sedang penuh (429). Tunggu sebentar atau beralih ke Chrome TTS (Gratis)."
+          ? "Batas kuota suara Gemini AI TTS sedang penuh (429). Tunggu sebentar atau beralih ke Chrome TTS (Gratis) / Provider TTS Custom."
           : e?.message || "Gagal menghasilkan suara AI TTS.";
       return res.status(status === 429 ? 429 : status).json({ error: msg });
     }

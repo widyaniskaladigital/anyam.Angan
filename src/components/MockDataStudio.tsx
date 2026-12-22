@@ -81,6 +81,7 @@ interface MockDataStudioProps {
   onChangeDbObjects: (next: DbProgrammableObject[]) => void;
   onChangeQuerySql: (q: string) => void;
   onChangeQueryNosql: (q: string) => void;
+  onChangeEngine?: (next: DatabaseEngine) => void;
   onNextToUi: () => void;
   onOpenAi: (presetPrompt?: string) => void;
   tourDirective?: {
@@ -131,6 +132,7 @@ export function MockDataStudio({
   onChangeDbObjects,
   onChangeQuerySql,
   onChangeQueryNosql,
+  onChangeEngine,
   onNextToUi,
   onOpenAi,
   tourDirective,
@@ -462,13 +464,47 @@ export function MockDataStudio({
     <div className="flex h-full min-h-0 flex-col lg:flex-row bg-[#F7F8FA]">
       {/* Left Sidebar: Tables/Collections & Generator Settings */}
       <aside className="w-full lg:w-[238px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex flex-col">
-        <div className="p-3.5 border-b border-[#E2E8F0]">
-          <h2 className="text-sm font-semibold text-[#0F172A]">
-            {engine === "nosql" ? "Koleksi NoSQL" : "Tabel Mockup"}
-          </h2>
-          <p className="text-[11px] text-[#64748B] mt-0.5">
-            Kelola baris, query {engine === "nosql" ? "Mongo" : "SQL"}, dan objek DB.
-          </p>
+        <div className="p-3.5 border-b border-[#E2E8F0] space-y-2.5">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">
+              {engine === "nosql" ? "Koleksi NoSQL" : "Tabel Mockup"}
+            </h2>
+            <p className="text-[11px] text-[#64748B] mt-0.5">
+              Kelola baris, query {engine === "nosql" ? "Mongo" : "SQL"}, dan objek DB.
+            </p>
+          </div>
+          {onChangeEngine && (
+            <div
+              role="group"
+              aria-label="Engine database default Mock Data"
+              className="grid grid-cols-2 gap-1 p-0.5 bg-[#F1F5F9] rounded-lg border border-[#E2E8F0]"
+            >
+              <button
+                type="button"
+                data-testid="mock-engine-sql"
+                onClick={() => onChangeEngine("sql")}
+                className={`py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                  engine === "sql"
+                    ? "bg-[#2563EB] text-white shadow-xs"
+                    : "text-[#475569] hover:text-[#0F172A]"
+                }`}
+              >
+                SQL Default
+              </button>
+              <button
+                type="button"
+                data-testid="mock-engine-nosql"
+                onClick={() => onChangeEngine("nosql")}
+                className={`py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                  engine === "nosql"
+                    ? "bg-[#15803D] text-white shadow-xs"
+                    : "text-[#475569] hover:text-[#0F172A]"
+                }`}
+              >
+                NoSQL Default
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="p-2 flex lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto">

@@ -10,14 +10,29 @@ import { exportDbObjectsAsNosql, exportDbObjectsAsSql } from "./dbObjects";
 import { datasetsToSqlInserts } from "./mockGenerator";
 import { nosqlToMongoValidatorJs } from "./nosqlSchema";
 import { datasetsToNosqlJs } from "./queryEngine";
+import { generateCompleteBlueprintExtras } from "./blueprintExtras";
+import { CSS_FRAMEWORKS, DEFAULT_UI_STYLE_CONFIG } from "./uiFrameworkStyles";
+import { FRONTEND_FRAMEWORKS, resolveFrontendFramework } from "./frontendFrameworks";
+import {
+  CICD_LABELS,
+  generatePlatformScaffoldFiles,
+  getTechOption,
+  resolvePlatformStacks,
+  resolvePlatformTargets,
+} from "./platformArchitecture";
+import {
+  generateAiSkillsBlueprintFiles,
+  resolveSelectedSkillIds,
+} from "./blueprintSkills";
 
 export const PLATFORM_LABELS: Record<ProjectConfig["platform"], string> = {
   "web-fullstack": "Web Full-Stack (React + Express/TS)",
   "web-spa": "Web Frontend SPA (React + Vite)",
   "mobile-flutter": "Mobile (Flutter / Dart)",
   "mobile-rn": "Mobile (React Native / Expo)",
+  "desktop-app": "Desktop (Tauri / Electron / Native)",
   "backend-api": "Backend API Only (Node / Express)",
-  monorepo: "Monorepo (Web + Mobile + API)",
+  monorepo: "Monorepo Multi-Platform",
 };
 
 export const PATTERN_LABELS: Record<ProjectConfig["folderPattern"], string> = {
@@ -177,6 +192,19 @@ export function generateProjectScaffold(
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "rangka-project";
 
+  const styleCfg = project.uiStyleConfig || DEFAULT_UI_STYLE_CONFIG;
+  const frontendFw = FRONTEND_FRAMEWORKS[resolveFrontendFramework(styleCfg)];
+  const cssFw = CSS_FRAMEWORKS[styleCfg.framework];
+  const targets = resolvePlatformTargets(cfg);
+  const stacks = resolvePlatformStacks(cfg, styleCfg);
+  const selectedSkills = resolveSelectedSkillIds(cfg, project.dbEngine || "sql");
+  const platformLines = targets
+    .map((t) => {
+      const meta = getTechOption(t, stacks[t]);
+      return `  - **${t.toUpperCase()}**: ${meta.label} (${meta.language}) → \`${meta.buildOutputs}\``;
+    })
+    .join("\n");
+
   // Core README blueprint
   files.push({
     path: "README.md",
@@ -186,25 +214,35 @@ export function generateProjectScaffold(
 ${project.description}
 
 ## Ringkasan Arsitektur
-- **Platform**: ${PLATFORM_LABELS[cfg.platform]}
+- **Platform Target (${targets.length})**: ${targets.map((t) => t.toUpperCase()).join(", ")}
+${platformLines}
+- **Frontend Web & CSS**: ${frontendFw.label} + ${cssFw.label}
 - **Pola Folder**: ${PATTERN_LABELS[cfg.folderPattern]}
 - **Testing**: ${cfg.testing.join(", ") || "Belum dipilih"} (Target coverage: ${cfg.coverageTarget}%)
 - **Keamanan**: ${cfg.security.join(", ") || "Standar minimum"}
 - **Git Flow**: ${cfg.gitFlow} · **Commit**: ${cfg.commitConvention} · **Versioning**: ${cfg.versionScheme}
-- **CI/CD**: ${cfg.cicd}
+- **CI/CD**: ${CICD_LABELS[cfg.cicd]}
+- **Koleksi Skill AI**: ${selectedSkills.length} skill terbundel di \`.ai/skills/\`
 
 ## Entitas Database (${tableNames.length})
 ${tableNames.map((t) => `- \`${t}\``).join("\n") || "- (belum ada tabel)"}
 
-## Halaman UI (${project.uiPages.length})
+## Route Halaman UI (${project.uiPages.length})
 ${project.uiPages.map((p) => `- **${p.name}** (\`${p.route}\`)`).join("\n")}
 
-## Artefak Rangka
-- \`docs/bpmn.json\` — Diagram proses bisnis
-- \`database/schema.dbml\` — Skema DBML
-- \`database/001_init.sql\` — Migrasi PostgreSQL DDL
-- \`database/seed.sql\` — Data mockup untuk testing
-- \`design/ui-blueprint.json\` — Rancangan layar visual
+## Artefak Blueprint Lengkap
+- \`AGENTS.md\` & \`.ai/skills/\` — Panduan induk, manifest & ${selectedSkills.length} skill AI profesional (kode, keamanan, fitur, QA, DBA)
+- \`.ai/prompts/\` — Template prompt siap pakai untuk fitur baru, audit keamanan & code review
+- \`docs/platforms/\` — Strategi & arsitektur tiap platform aktif (${targets.map((t) => t.toUpperCase()).join(", ")})
+${targets.includes("mobile") ? "- `apps/mobile/` — Starter project mobile sesuai teknologi base terpilih\n" : ""}${targets.includes("desktop") ? "- `apps/desktop/` — Starter project desktop sesuai teknologi base terpilih\n" : ""}${targets.length >= 2 ? "- `packages/shared-contracts/` — Kontrak DTO bersama lintas platform\n" : ""}- \`database/migrations/\` — Migrasi skema, tabel Auth/RBAC, objek DB & rollback
+- \`database/seeders/\` & \`database/seed.ts\` — Seeder role RBAC & seluruh data mockup
+- \`src/backend/auth/\` & \`src/pages/LoginPage.tsx\` — Login, Register, Refresh Token & RBAC
+- \`src/backend/routes/\` — REST API CRUD berparameter untuk setiap tabel DBML
+- \`${frontendFw.compDir}/\` & \`docs/components/\` — Landasan komponen UI reusable (${frontendFw.shortLabel}) + dokumentasi
+- \`${frontendFw.pagesDir}/\` — Route halaman sesuai konvensi **${frontendFw.label}**
+- \`design/ui-pages/\` — Hasil HTML/CSS halaman dari editor GrapesJS
+- \`src/styles/design-system.css\` — Stylesheet framework **${cssFw.label}**
+- \`docs/API_SPEC.md\` & \`docs/DEPLOYMENT.md\` — Dokumentasi endpoint & panduan deploy
 `,
   });
 
@@ -265,17 +303,17 @@ ${project.uiPages.map((p) => `- **${p.name}** (\`${p.route}\`)`).join("\n")}
       content: project.dbml,
     });
     files.push({
-      path: "database/001_init.sql",
+      path: "database/migrations/001_create_schema.sql",
       language: "sql",
       content: dbmlToSql(schema),
     });
     files.push({
-      path: "database/002_objects.sql",
+      path: "database/migrations/003_programmable_objects.sql",
       language: "sql",
       content: exportDbObjectsAsSql(dbObjects),
     });
     files.push({
-      path: "database/seed.sql",
+      path: "database/seeders/002_mock_data_seed.sql",
       language: "sql",
       content: datasetsToSqlInserts(project.mockData),
     });
@@ -309,43 +347,8 @@ ${project.uiPages.map((p) => `- **${p.name}** (\`${p.route}\`)`).join("\n")}
     content: JSON.stringify(project.uiPages, null, 2),
   });
 
-  // Generate editable page files with redirect actions wired to routes
-  for (const page of project.uiPages) {
-    const compName = toPascalCase(page.name) || "Page";
-    const defaultTsx = `// Halaman: ${page.name} (${page.route})
-import React from "react";
-
-export function ${compName}Page({
-  mockData,
-  navigate,
-}: {
-  mockData: Record<string, Record<string, unknown>[]>;
-  navigate: (route: string) => void;
-}) {
-  return (
-    <main className="space-y-4 p-6">
-      <h1 className="text-xl font-semibold">${page.name}</h1>
-      {/* Komponen terhubung ke Mock Data */}
-      <pre className="text-xs bg-slate-900 text-slate-100 p-4 rounded-lg">
-        {JSON.stringify(${JSON.stringify(page.components.map((c) => ({ type: c.type, title: c.title, table: c.tableBinding, action: c.actionType, target: c.actionTarget })))}, null, 2)}
-      </pre>
-      <div className="flex gap-2">
-        ${project.uiPages
-          .filter((p) => p.id !== page.id)
-          .slice(0, 3)
-          .map((p) => `<button onClick={() => navigate("${p.route}")}>Ke ${p.name}</button>`)
-          .join("\n        ")}
-      </div>
-    </main>
-  );
-}
-`;
-    files.push({
-      path: `src/pages/${compName}Page.tsx`,
-      language: "tsx",
-      content: page.customCode || defaultTsx,
-    });
-  }
+  // Framework-specific route pages & reusable components are emitted by
+  // generateCompleteBlueprintExtras() -> generateFrontendScaffoldFiles().
 
   // Environment template
   const envLines = [
@@ -358,6 +361,8 @@ export function ${compName}Page({
     envLines.push("JWT_ACCESS_SECRET=");
     envLines.push("JWT_REFRESH_SECRET=");
   }
+  envLines.push("ADMIN_SEED_EMAIL=");
+  envLines.push("ADMIN_SEED_PASSWORD=");
   if (cfg.security.includes("cors")) {
     envLines.push("ALLOWED_ORIGINS=http://localhost:3000");
   }
@@ -406,12 +411,35 @@ export function ${compName}Page({
       content: `// Skrip smoke load test k6\nexport const options = { vus: 10, duration: "30s" };\n`,
     });
   }
+  if (cfg.testing.includes("mobile-widget")) {
+    files.push({
+      path: `tests/mobile/smoke_flow.test.md`,
+      language: "md",
+      content: `# Checklist Mobile Widget / Detox E2E — ${project.name}\n\n- [ ] Launch awal & cek secure storage kosong → arahkan ke Login\n- [ ] Login berhasil & token tersimpan aman di Keychain/Keystore\n- [ ] Navigasi layar utama (${project.uiPages[0]?.route || "/"}) responsif di 390px & tablet\n`,
+    });
+  }
+  if (cfg.testing.includes("offline-sync")) {
+    files.push({
+      path: `tests/integration/offline-sync.test.ts`,
+      language: "ts",
+      content: `// Uji simulasi mode offline, antrean mutasi lokal & resolusi konflik timestamp\nexport {};\n`,
+    });
+  }
+  if (cfg.testing.includes("desktop-ipc")) {
+    files.push({
+      path: `tests/desktop/ipc-security.test.ts`,
+      language: "ts",
+      content: `// Uji allowlist perintah IPC Desktop & sandbox WebView\nexport {};\n`,
+    });
+  }
 
   // Security files
   files.push({
     path: "SECURITY.md",
     language: "md",
     content: `# Kebijakan & Checklist Keamanan — ${project.name}
+
+Platform aktif: **${targets.map((t) => t.toUpperCase()).join(", ")}**
 
 Kontrol aktif:
 ${cfg.security.map((s) => `- [x] ${s}`).join("\n") || "- [ ] Belum ada kontrol dipilih"}
@@ -421,7 +449,7 @@ ${cfg.security.map((s) => `- [x] ${s}`).join("\n") || "- [ ] Belum ada kontrol d
 - [ ] Input eksternal divalidasi skema ketat (Zod / validator backend)
 - [ ] Tidak ada API key atau kredensial tertanam di repositori
 - [ ] Pengujian otorisasi akses dijalankan untuk setiap endpoint sensitif
-`,
+${targets.includes("web") ? "- [ ] Web: Header Helmet/CSP, strict CORS, dan rate limiting terverifikasi\n" : ""}${targets.includes("mobile") ? "- [ ] Mobile: Keychain/Keystore & TLS certificate pinning aktif di build rilis\n" : ""}${targets.includes("desktop") ? "- [ ] Desktop: IPC allowlist, sandbox WebView & code signing installer aktif\n" : ""}`,
   });
 
   if (cfg.security.includes("validation")) {
@@ -432,34 +460,70 @@ ${cfg.security.map((s) => `- [x] ${s}`).join("\n") || "- [ ] Belum ada kontrol d
     });
   }
 
-  // CI/CD & Version Control files
-  if (cfg.cicd === "github-actions") {
+  // CI/CD & Version Control files tailored to checked platforms
+  const branchList = cfg.gitFlow === "git-flow" ? "main, develop" : "main";
+  if (cfg.cicd === "github-actions" || cfg.cicd === "multi-os-release") {
+    const mobileJob = targets.includes("mobile")
+      ? `\n  mobile_check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo "Build/test mobile (${getTechOption("mobile", stacks.mobile).shortLabel})"\n`
+      : "";
+    const desktopJob = targets.includes("desktop")
+      ? `\n  desktop_matrix:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-latest]\n    runs-on: \${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo "Package desktop (${getTechOption("desktop", stacks.desktop).shortLabel}) untuk \${{ matrix.os }}"\n`
+      : "";
+
     files.push({
       path: ".github/workflows/ci.yml",
       language: "yaml",
-      content: `name: CI Pipeline\n\non:\n  push:\n    branches: [${cfg.gitFlow === "git-flow" ? "main, develop" : "main"}]\n  pull_request:\n    branches: [main]\n\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n      - run: npm ci\n      - run: npm run lint\n      - run: npm run build\n`,
+      content: `name: CI & Multi-Platform Release\n\non:\n  push:\n    branches: [${branchList}]\n  pull_request:\n    branches: [main]\n\njobs:\n  verify_web_api:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n      - run: npm ci\n      - run: npm run lint\n      - run: npm test\n      - run: npm run build\n${mobileJob}${desktopJob}`,
     });
   } else if (cfg.cicd === "gitlab-ci") {
     files.push({
       path: ".gitlab-ci.yml",
       language: "yaml",
-      content: `stages:\n  - test\n  - build\n\ntest_job:\n  stage: test\n  script:\n    - npm ci\n    - npm run lint\n\nbuild_job:\n  stage: build\n  script:\n    - npm run build\n`,
+      content: `stages:\n  - test\n  - build\n\ntest_job:\n  stage: test\n  script:\n    - npm ci\n    - npm run lint\n    - npm test\n\nbuild_job:\n  stage: build\n  script:\n    - npm run build\n`,
     });
   }
 
-  if (cfg.cicd === "docker-compose" || cfg.cicd === "cloud-run") {
+  if (cfg.cicd === "eas-fastlane" || targets.includes("mobile")) {
+    files.push({
+      path: "apps/mobile/eas.json",
+      language: "json",
+      content: JSON.stringify(
+        {
+          cli: { version: ">= 12.0.0" },
+          build: {
+            preview: { distribution: "internal" },
+            production: { autoIncrement: true },
+          },
+          submit: { production: {} },
+        },
+        null,
+        2
+      ),
+    });
+  }
+
+  if (cfg.cicd === "docker-compose" || cfg.cicd === "cloud-run" || targets.includes("web")) {
     files.push({
       path: "docker-compose.yml",
       language: "yaml",
-      content: `services:\n  db:\n    image: postgres:16-alpine\n    environment:\n      POSTGRES_DB: ${slug}\n      POSTGRES_USER: app_user\n      POSTGRES_PASSWORD: change_me_in_env\n    ports:\n      - "5432:5432"\n    volumes:\n      - ./database/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro\n`,
+      content: `services:\n  db:\n    image: postgres:16-alpine\n    environment:\n      POSTGRES_DB: ${slug}\n      POSTGRES_USER: app_user\n      POSTGRES_PASSWORD: change_me_in_env\n    ports:\n      - "5432:5432"\n    volumes:\n      - ./database/migrations:/docker-entrypoint-initdb.d:ro\n`,
     });
   }
 
   files.push({
     path: "CONTRIBUTING.md",
     language: "md",
-    content: `# Alur Kerja Git & Rilis\n\n- **Branching Strategy**: \`${cfg.gitFlow}\`\n- **Konvensi Commit**: \`${cfg.commitConvention === "conventional" ? "Conventional Commits (feat:, fix:, chore:)" : "Bebas terstruktur"}\`\n- **Skema Versi**: \`${cfg.versionScheme}\`\n`,
+    content: `# Alur Kerja Git & Rilis\n\n- **Platform Target**: ${targets.map((t) => t.toUpperCase()).join(", ")}\n- **Branching Strategy**: \`${cfg.gitFlow}\`\n- **Konvensi Commit**: \`${cfg.commitConvention === "conventional" ? "Conventional Commits (feat:, fix:, chore:)" : "Bebas terstruktur"}\`\n- **Skema Versi**: \`${cfg.versionScheme}\`\n- **CI/CD**: \`${CICD_LABELS[cfg.cicd]}\`\n- **Panduan AI Agent**: Baca \`AGENTS.md\` & \`.ai/skills/\` sebelum membuka Pull Request.\n`,
   });
+
+  // Merge complete full-stack blueprint (migrations, seeders, login/auth, API CRUD, UI library & docs)
+  files.push(...generateCompleteBlueprintExtras(project, schema));
+
+  // Merge per-platform starter scaffolds (mobile, desktop, web docs, shared contracts)
+  files.push(...generatePlatformScaffoldFiles(project, schema));
+
+  // Merge curated professional AI skills bundle (AGENTS.md, manifest, SKILL.md, prompts)
+  files.push(...generateAiSkillsBlueprintFiles(project, schema));
 
   // Apply user-customized or added files (overrides same-path defaults)
   const fileMap = new Map<string, GeneratedFile>();

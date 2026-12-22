@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Settings2,
   Sparkles,
   Square,
   Terminal,
@@ -25,6 +26,7 @@ import type {
   DbProgrammableObject,
   StepId,
 } from "../types/studio";
+import type { TtsAiSettings } from "../lib/aiSettingsUtils";
 import {
   buildTourQueryPresets,
   exportStudioTourMarkdown,
@@ -34,7 +36,7 @@ import {
 } from "../lib/studioTour";
 import { nosqlToSqlQuery, sqlToNosqlQuery } from "../lib/queryConverter";
 
-export type TtsEngineMode = "browser" | "gemini";
+export type TtsEngineMode = "browser" | "gemini" | "custom";
 
 interface StudioTourOverlayProps {
   open: boolean;
@@ -46,6 +48,8 @@ interface StudioTourOverlayProps {
   dbObjects: DbProgrammableObject[];
   steps: StudioTourStep[];
   customQuery: { sql: string; nosql: string };
+  ttsSettings?: TtsAiSettings;
+  onOpenTtsSettings?: () => void;
   onChangeScope: (next: TourScope) => void;
   onChangeCustomQuery: (next: { sql: string; nosql: string }) => void;
   onApplyLiveQuery: (sql: string, nosql: string, mode: DatabaseEngine) => void;
@@ -146,6 +150,8 @@ export function StudioTourOverlay({
   dbObjects,
   steps: incomingSteps,
   customQuery,
+  ttsSettings,
+  onOpenTtsSettings,
   onChangeScope,
   onChangeCustomQuery,
   onApplyLiveQuery,
@@ -158,8 +164,8 @@ export function StudioTourOverlay({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [phase, setPhase] = useState<PlaybackPhase>("idle");
-  const [ttsMode, setTtsMode] = useState<TtsEngineMode>("gemini");
-  const [geminiVoice, setGeminiVoice] = useState("Kore");
+  const [ttsMode, setTtsMode] = useState<TtsEngineMode>(ttsSettings?.provider || "gemini");
+  const [geminiVoice, setGeminiVoice] = useState(ttsSettings?.geminiVoice || "Kore");
   const [speechRate, setSpeechRate] = useState(1.0);
   const [pauseSeconds, setPauseSeconds] = useState(2.5);
   const [muted, setMuted] = useState(false);
@@ -197,6 +203,15 @@ export function StudioTourOverlay({
     () => buildTourQueryPresets(schema, dbObjects),
     [schema, dbObjects]
   );
+
+  // Sync TTS provider/voice when updated from Provider AI & TTS settings panel
+  useEffect(() => {
+    if (!ttsSettings) return;
+    setTtsMode(ttsSettings.provider);
+    if (ttsSettings.geminiVoice) {
+      setGeminiVoice(ttsSettings.geminiVoice);
+    }
+  }, [ttsSettings?.provider, ttsSettings?.geminiVoice]);
 
   // Sync draft query when presets/customQuery/engine changes
   useEffect(() => {
@@ -346,9 +361,14 @@ export function StudioTourOverlay({
     text: string,
     voice: string,
     signal?: AbortSignal,
-    timeoutMs = 10000
+    timeoutMs = 10000,
+    providerOverride?: "gemini" | "custom"
   ): Promise<string> => {
-    const cacheKey = `id-ID:${voice}:${text}`;
+    const activeProv = providerOverride || (ttsMode === "custom" ? "custom" : "gemini");
+    const effectiveVoice =
+      activeProv === "custom" ? ttsSettings?.custom.voice || voice : voice;
+    const effectiveLang = ttsSettings?.language || "id-ID";
+    const cacheKey = `${activeProv}:${effectiveLang}:${effectiveVoice}:${text}`;
     const existing = audioCacheRef.current.get(cacheKey);
     if (existing) return existing;
 
@@ -367,9 +387,10 @@ export function StudioTourOverlay({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          provider: activeProv,
           text,
-          voice,
-          language: "id-ID",
+          voice: effectiveVoice,
+          language: effectiveLang,
         }),
         signal: controller.signal,
       });
@@ -739,7 +760,7 @@ export function StudioTourOverlay({
       return;
     }
 
-    if (mode === "gemini") {
+    if (mode === "gemini" || mode === "custom") {
       setPhase("loading_audio");
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -748,7 +769,8 @@ export function StudioTourOverlay({
           step.narration,
           geminiVoice,
           controller.signal,
-          12000
+          12000,
+          mode
         );
         if (runTokenRef.current !== token) return;
         abortControllerRef.current = null;
@@ -857,20 +879,23 @@ export function StudioTourOverlay({
     setTestingVoice(true);
     setErrorMsg(null);
     setStatusMessage(
-      ttsMode === "gemini"
+      ttsMode === "custom"
+        ? "Memuat sampel dari endpoint TTS custom..."
+        : ttsMode === "gemini"
         ? "Memuat sampel cepat suara Gemini AI (ID)..."
         : "Menguji suara Chrome (id-ID)..."
     );
 
     try {
-      if (ttsMode === "gemini") {
+      if (ttsMode === "gemini" || ttsMode === "custom") {
         const controller = new AbortController();
         abortControllerRef.current = controller;
         const wavUrl = await fetchGeminiTtsUrl(
           TEST_VOICE_SAMPLE_ID,
           geminiVoice,
           controller.signal,
-          15000
+          15000,
+          ttsMode
         );
         if (runTokenRef.current !== token) return;
         abortControllerRef.current = null;
@@ -1046,7 +1071,7 @@ export function StudioTourOverlay({
       data-testid="studio-tour-overlay"
       className="fixed inset-x-0 bottom-0 z-50 px-3 pb-3 pointer-events-none flex justify-center"
     >
-      <div className="pointer-events-auto w-full max-w-5xl bg-[#0F172A] text-white border border-[#334155] rounded-2xl shadow-2xl overflow-hidden">
+      <div className="pointer-events-auto w-full max-w-6xl bg-[#0F172A] text-white border border-[#334155] rounded-2xl shadow-2xl overflow-hidden">
         {/* Top Progress Strip */}
         <div className="h-1 w-full bg-[#1E293B]">
           <div
@@ -1073,7 +1098,7 @@ export function StudioTourOverlay({
                     : "text-[#94A3B8] hover:text-white"
                 }`}
               >
-                Fokus Tab Ini
+                Fokus Tab
               </button>
               <button
                 type="button"
@@ -1084,12 +1109,12 @@ export function StudioTourOverlay({
                     : "text-[#94A3B8] hover:text-white"
                 }`}
               >
-                Tour Utuh (Redirect)
+                Tour Utuh
               </button>
             </div>
 
             {/* Stage Indicator Pills */}
-            <div className="hidden lg:flex items-center gap-1 text-[10px]">
+            <div className="hidden lg:flex items-center gap-0.5 text-[10px] shrink-0">
               {STAGE_ORDER.map((st, idx) => {
                 const isCurrent = activeStep.stage === st;
                 const isInTour = steps.some((s) => s.stage === st);
@@ -1098,7 +1123,7 @@ export function StudioTourOverlay({
                     <button
                       type="button"
                       onClick={() => handleJumpToStagePill(st)}
-                      className={`px-1.5 py-0.5 rounded transition-colors ${
+                      className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap ${
                         isCurrent
                           ? "bg-[#064E3B] text-[#6EE7B7] border border-[#10B981]/60 font-semibold"
                           : isInTour || activeStage === st
@@ -1121,14 +1146,14 @@ export function StudioTourOverlay({
             <button
               type="button"
               onClick={() => setShowQueryDrawer((v) => !v)}
-              className={`h-7 px-2.5 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors ${
+              className={`h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
                 showQueryDrawer || activeStep.stage === "mock"
                   ? "bg-[#064E3B] border-[#10B981]/60 text-[#A7F3D0]"
                   : "bg-[#1E293B] hover:bg-[#334155] border-[#334155] text-[#CBD5E1]"
               }`}
             >
               <Terminal className="w-3 h-3" />
-              <span>Atur Query Demo</span>
+              <span>Query Demo</span>
             </button>
             <button
               type="button"
@@ -1143,6 +1168,17 @@ export function StudioTourOverlay({
               )}
               <span className="hidden md:inline">Cerita AI</span>
             </button>
+            {onOpenTtsSettings && (
+              <button
+                type="button"
+                onClick={onOpenTtsSettings}
+                title="Atur Provider AI Generate & AI TTS secara terpisah"
+                className="h-7 px-2 rounded-md bg-[#1E293B] hover:bg-[#334155] border border-[#334155] text-[11px] font-medium text-[#A7F3D0] flex items-center gap-1"
+              >
+                <Settings2 className="w-3 h-3" />
+                <span className="hidden lg:inline">Provider TTS</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadScript}
@@ -1375,7 +1411,24 @@ export function StudioTourOverlay({
                 )}
                 {activeStep.dbTable && activeStep.stage === "dbml" && (
                   <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#064E3B] border border-[#10B981]/60 text-[#A7F3D0]">
-                    Tabel: {activeStep.dbTable}
+                    {activeStep.dbColumn
+                      ? `Field: ${activeStep.dbTable}.${activeStep.dbColumn}`
+                      : `Tabel: ${activeStep.dbTable}`}
+                  </span>
+                )}
+                {activeStep.uiViewMode && activeStep.stage === "ui" && (
+                  <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#475569] text-[#E2E8F0]">
+                    Mode:{" "}
+                    {activeStep.uiViewMode === "foundation"
+                      ? "Komponen & Docs"
+                      : activeStep.uiViewMode === "grapes"
+                      ? "GrapesJS"
+                      : "Monaco"}
+                  </span>
+                )}
+                {activeStep.uiActionTrigger && activeStep.stage === "ui" && (
+                  <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#1E3A8A]/70 border border-[#3B82F6]/60 text-[#BFDBFE]">
+                    Aksi: {activeStep.uiActionTrigger}
                   </span>
                 )}
                 {activeStep.slaDuration && (
@@ -1394,8 +1447,19 @@ export function StudioTourOverlay({
                   {activeStep.subtitle}
                 </div>
               )}
-              <p className="text-sm text-[#E2E8F0] leading-relaxed">
-                {activeStep.narration}
+              {activeStep.goal && (
+                <div className="text-[11.5px] text-[#A7F3D0] bg-[#064E3B]/45 border border-[#10B981]/35 rounded-md px-2.5 py-1 leading-snug">
+                  <strong className="uppercase tracking-wide text-[9.5px] mr-1.5 text-[#6EE7B7]">
+                    Tujuan:
+                  </strong>
+                  <span>{activeStep.goal}</span>
+                </div>
+              )}
+              <p className="text-[13px] text-[#E2E8F0] leading-snug">
+                <strong className="uppercase tracking-wide text-[9.5px] mr-1.5 text-[#93C5FD]">
+                  Penjelasan:
+                </strong>
+                <span>{activeStep.narration}</span>
               </p>
             </div>
 
@@ -1600,7 +1664,28 @@ export function StudioTourOverlay({
                       : "text-[#94A3B8] hover:text-white"
                   }`}
                 >
-                  Gemini AI TTS (ID)
+                  Gemini AI TTS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusMessage(null);
+                    setErrorMsg(null);
+                    setTtsMode("custom");
+                    if (!ttsSettings?.custom.endpointUrl) {
+                      onOpenTtsSettings?.();
+                    } else if (isPlaying && activeStep && !muted) {
+                      skipNextAutoSpeakRef.current = true;
+                      void speakCurrentStep(activeStep, currentIndex, "custom");
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded font-medium ${
+                    ttsMode === "custom"
+                      ? "bg-[#059669] text-white"
+                      : "text-[#94A3B8] hover:text-white"
+                  }`}
+                >
+                  Custom TTS
                 </button>
                 <button
                   type="button"
@@ -1619,7 +1704,7 @@ export function StudioTourOverlay({
                       : "text-[#94A3B8] hover:text-white"
                   }`}
                 >
-                  Chrome TTS (Gratis)
+                  Chrome Gratis
                 </button>
               </div>
 

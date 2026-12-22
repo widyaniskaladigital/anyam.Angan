@@ -216,19 +216,77 @@ export interface UiComponent {
   customClass?: string;
 }
 
+export type CssFramework = "tailwind" | "bootstrap" | "bulma" | "pico" | "custom";
+
+export type FrontendFramework =
+  | "react-vite"
+  | "nextjs"
+  | "vue"
+  | "nuxt"
+  | "sveltekit"
+  | "angular"
+  | "astro"
+  | "vanilla";
+
+export interface UiStyleConfig {
+  frontendFramework?: FrontendFramework;
+  framework: CssFramework;
+  primaryColor: string;
+  surfaceColor: string;
+  borderRadius: "sharp" | "rounded" | "soft";
+  fontFamily: string;
+  customCss?: string;
+}
+
+export interface UiComponentProp {
+  name: string;
+  type: "string" | "number" | "boolean" | "array" | "function";
+  defaultValue: string;
+  required?: boolean;
+  description?: string;
+}
+
+export type UiReusableCategory =
+  | "layout"
+  | "navigation"
+  | "data-display"
+  | "form"
+  | "feedback"
+  | "auth"
+  | "custom";
+
+export interface UiReusableComponent {
+  id: string;
+  name: string;
+  category: UiReusableCategory;
+  description: string;
+  documentation: string;
+  props: UiComponentProp[];
+  baseHtml: string;
+  baseCss: string;
+  baseTsx: string;
+  tags?: string[];
+}
+
 export interface UiPage {
   id: string;
   name: string;
   route: string;
   components: UiComponent[];
   customCode?: string;
+  customHtml?: string;
+  customCss?: string;
+  gjsComponentsJson?: string;
 }
+
+export type PlatformTarget = "web" | "mobile" | "desktop";
 
 export type PlatformFocus =
   | "web-fullstack"
   | "web-spa"
   | "mobile-flutter"
   | "mobile-rn"
+  | "desktop-app"
   | "backend-api"
   | "monorepo";
 
@@ -244,7 +302,10 @@ export type TestingOption =
   | "integration"
   | "e2e"
   | "db-migration"
-  | "load";
+  | "load"
+  | "mobile-widget"
+  | "desktop-ipc"
+  | "offline-sync";
 
 export type SecurityOption =
   | "jwt"
@@ -253,17 +314,28 @@ export type SecurityOption =
   | "validation"
   | "owasp"
   | "cors"
-  | "env-vault";
+  | "env-vault"
+  | "csp-csrf"
+  | "cert-pinning"
+  | "secure-storage"
+  | "ipc-sandbox"
+  | "code-signing"
+  | "local-encryption";
 
 export type GitFlowOption = "trunk-based" | "github-flow" | "git-flow";
 export type CicdOption =
   | "github-actions"
   | "gitlab-ci"
   | "docker-compose"
-  | "cloud-run";
+  | "cloud-run"
+  | "eas-fastlane"
+  | "multi-os-release";
 
 export interface ProjectConfig {
   platform: PlatformFocus;
+  platformTargets?: PlatformTarget[];
+  platformStacks?: Partial<Record<PlatformTarget, string>>;
+  aiSkills?: string[];
   folderPattern: FolderPattern;
   testing: TestingOption[];
   coverageTarget: number;
@@ -302,6 +374,8 @@ export interface StudioProject {
   };
   mockData: MockDatasets;
   uiPages: UiPage[];
+  uiComponents?: UiReusableComponent[];
+  uiStyleConfig?: UiStyleConfig;
   projectConfig: ProjectConfig;
   customFiles?: GeneratedFile[];
   reusableComponents?: BpmnReusableComponent[];
@@ -310,8 +384,11 @@ export interface StudioProject {
 export interface AiStatus {
   geminiConfigured: boolean;
   openaiConfigured: boolean;
+  customAiKeyConfigured?: boolean;
+  customTtsKeyConfigured?: boolean;
   openaiModel: string;
   openaiBaseHost: string | null;
   defaultProvider: "gemini";
   defaultGeminiModel: string;
+  settings?: import("../lib/aiSettingsUtils").ServerAiSettings;
 }

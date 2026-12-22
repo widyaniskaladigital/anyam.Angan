@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Copy, FolderPlus, Pencil, PlayCircle, Sparkles, Trash2 } from "lucide-react";
+import { Copy, FolderPlus, Moon, Pencil, PlayCircle, Sparkles, Sun, Trash2 } from "lucide-react";
 import type {
   BpmnDiagram,
   BpmnDiagramItem,
@@ -15,6 +15,8 @@ import type {
   StudioProject,
   UiComponent,
   UiPage,
+  UiReusableComponent,
+  UiStyleConfig,
 } from "./types/studio";
 import { createDefaultReusableComponents } from "./lib/bpmnUtils";
 import { bpmnListToDbml, parseDbml } from "./lib/dbmlParser";
@@ -40,9 +42,13 @@ import {
   type StudioTourStep,
   type TourScope,
 } from "./lib/studioTour";
+import { DEFAULT_AI_SETTINGS, type ServerAiSettings } from "./lib/aiSettingsUtils";
+import { createDefaultUiComponents } from "./lib/uiComponentLibrary";
+import { DEFAULT_UI_STYLE_CONFIG } from "./lib/uiFrameworkStyles";
 
 const STORAGE_KEY = "rangka_studio_projects_v2";
 const LEGACY_STORAGE_KEY = "rangka_studio_projects_v1";
+const THEME_STORAGE_KEY = "rangka_theme_v1";
 
 const STEPS: Array<{ id: StepId; label: string }> = [
   { id: "bpmn", label: "1. BPMN" },
@@ -91,6 +97,16 @@ function normalizeProject(p: StudioProject): StudioProject {
     lastQueryNosql:
       p.lastQueryNosql || `db.${firstTable}.find({})`,
     customFiles: Array.isArray(p.customFiles) ? p.customFiles : [],
+    uiComponents:
+      Array.isArray(p.uiComponents) && p.uiComponents.length > 0
+        ? p.uiComponents
+        : createDefaultUiComponents(
+            p.name,
+            parsedSql.tables.map((t) => t.name)
+          ),
+    uiStyleConfig: p.uiStyleConfig?.framework
+      ? p.uiStyleConfig
+      : structuredClone(DEFAULT_UI_STYLE_CONFIG),
     reusableComponents:
       Array.isArray(p.reusableComponents) && p.reusableComponents.length > 0
         ? p.reusableComponents
@@ -129,8 +145,20 @@ export default function App() {
       : list[0].id;
   });
   const [step, setStep] = useState<StepId>("bpmn");
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "dark") return true;
+      if (saved === "light") return false;
+      return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+    } catch {
+      return false;
+    }
+  });
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiDrawerTab, setAiDrawerTab] = useState<"chat" | "settings">("chat");
   const [aiPresetPrompt, setAiPresetPrompt] = useState<string | undefined>(undefined);
+  const [serverAiSettings, setServerAiSettings] = useState<ServerAiSettings>(DEFAULT_AI_SETTINGS);
   const [notice, setNotice] = useState<string | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -150,7 +178,15 @@ export default function App() {
   });
   const [tourNodeId, setTourNodeId] = useState<string | null>(null);
   const [tourDbTable, setTourDbTable] = useState<string | null>(null);
+  const [tourDbColumn, setTourDbColumn] = useState<string | null>(null);
   const [tourUiPageId, setTourUiPageId] = useState<string | null>(null);
+  const [tourUiDirective, setTourUiDirective] = useState<{
+    viewMode?: "foundation" | "grapes" | "code";
+    pageId?: string;
+    componentId?: string;
+    actionTrigger?: "highlight" | "click" | "open_modal" | "submit_form" | "navigate" | "run_query";
+    nonce?: number;
+  } | null>(null);
   const [tourMockDirective, setTourMockDirective] = useState<{
     tab?: "table" | "query" | "objects";
     tableName?: string;
@@ -167,6 +203,15 @@ export default function App() {
       // Ignore storage quota errors gracefully
     }
   }, [projects]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, darkMode ? "dark" : "light");
+    } catch {
+      // Ignore storage errors
+    }
+  }, [darkMode]);
 
   // Close open modals cleanly on Escape
   useEffect(() => {
@@ -242,6 +287,9 @@ export default function App() {
     tourStageAnchor,
     activeProject.id,
     activeProject.dbEngine,
+    activeProject.uiStyleConfig?.frontendFramework,
+    activeProject.uiStyleConfig?.framework,
+    activeProject.uiComponents?.length,
     activeBpmnId,
     dbmlSchema,
     tourCustomQuery.sql,
@@ -251,7 +299,9 @@ export default function App() {
   const clearTourHighlights = useCallback(() => {
     setTourNodeId(null);
     setTourDbTable(null);
+    setTourDbColumn(null);
     setTourUiPageId(null);
+    setTourUiDirective(null);
     setTourMockDirective(null);
   }, []);
 
@@ -270,7 +320,9 @@ export default function App() {
       }
       if (tStep.stage === "bpmn") {
         setTourDbTable(null);
+        setTourDbColumn(null);
         setTourUiPageId(null);
+        setTourUiDirective(null);
         if (tStep.diagramId && tStep.diagramId !== activeBpmnId) {
           const found = activeBpmnList.find((b) => b.id === tStep.diagramId);
           if (found) {
@@ -287,11 +339,15 @@ export default function App() {
       } else if (tStep.stage === "dbml") {
         setTourNodeId(null);
         setTourUiPageId(null);
+        setTourUiDirective(null);
         setTourDbTable(tStep.dbTable || null);
+        setTourDbColumn(tStep.dbColumn || null);
       } else if (tStep.stage === "mock") {
         setTourNodeId(null);
         setTourDbTable(null);
+        setTourDbColumn(null);
         setTourUiPageId(null);
+        setTourUiDirective(null);
         setTourMockDirective((prev) => ({
           tab: tStep.mockTab || "table",
           tableName: tStep.targetTable,
@@ -303,11 +359,21 @@ export default function App() {
       } else if (tStep.stage === "ui") {
         setTourNodeId(null);
         setTourDbTable(null);
+        setTourDbColumn(null);
         setTourUiPageId(tStep.uiPageId || null);
+        setTourUiDirective((prev) => ({
+          viewMode: tStep.uiViewMode,
+          pageId: tStep.uiPageId,
+          componentId: tStep.uiComponentId,
+          actionTrigger: tStep.uiActionTrigger || "highlight",
+          nonce: (prev?.nonce || 0) + 1,
+        }));
       } else {
         setTourNodeId(null);
         setTourDbTable(null);
+        setTourDbColumn(null);
         setTourUiPageId(null);
+        setTourUiDirective(null);
       }
     },
     [step, activeBpmnId, activeBpmnList, activeProject.id, activeEngine]
@@ -436,12 +502,14 @@ export default function App() {
       ],
       projectConfig: {
         platform: "web-fullstack",
+        platformTargets: ["web"],
+        platformStacks: { web: "react-express" },
         folderPattern: "feature-based",
-        testing: ["unit", "integration"],
+        testing: ["unit", "integration", "e2e", "db-migration"],
         coverageTarget: 80,
-        security: ["jwt", "validation", "env-vault"],
+        security: ["jwt", "rbac", "validation", "owasp", "cors", "rate-limit", "env-vault"],
         gitFlow: "github-flow",
-        cicd: "github-actions",
+        cicd: "cloud-run",
         commitConvention: "conventional",
         versionScheme: "semver",
       },
@@ -753,6 +821,29 @@ export default function App() {
       return null;
     }
 
+    if (targetStep === "ui" && Array.isArray(data.uiComponents)) {
+      const incoming = (data.uiComponents as UiReusableComponent[]).filter(
+        (c) => c && typeof c.name === "string" && typeof c.baseHtml === "string"
+      );
+      if (incoming.length > 0) {
+        updateProject((p) => {
+          const existing = p.uiComponents || [];
+          const normalized = incoming.map((c, idx) => ({
+            ...c,
+            id: c.id || `uic_ai_${Date.now().toString(36)}_${idx}`,
+            props: Array.isArray(c.props) ? c.props : [],
+            baseCss: typeof c.baseCss === "string" ? c.baseCss : "",
+            baseTsx: typeof c.baseTsx === "string" ? c.baseTsx : "",
+            documentation:
+              typeof c.documentation === "string" ? c.documentation : c.description || "",
+          }));
+          return { ...p, uiComponents: [...normalized, ...existing] };
+        });
+        showNotice(`${incoming.length} komponen UI reusable & dokumentasi ditambahkan oleh AI.`);
+        return null;
+      }
+    }
+
     if (targetStep === "ui" && Array.isArray(data.components)) {
       const nextPage: UiPage = {
         id: `ai_page_${Date.now().toString(36)}`,
@@ -826,6 +917,22 @@ export default function App() {
         <div className="shrink-0 flex items-center gap-2">
           <button
             type="button"
+            data-testid="theme-toggle"
+            aria-label={darkMode ? "Aktifkan mode terang" : "Aktifkan mode gelap"}
+            aria-pressed={darkMode}
+            title={darkMode ? "Mode Terang" : "Mode Gelap"}
+            onClick={() => setDarkMode((prev) => !prev)}
+            className="h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            {darkMode ? (
+              <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-[#475569]" />
+            )}
+            <span className="hidden sm:inline">{darkMode ? "Terang" : "Gelap"}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => openTourForCurrentStage("stage")}
             className="h-9 px-3 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#047857] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
@@ -835,7 +942,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openAiWith()}
-            className="h-9 px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="h-9 px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Asisten AI</span>
@@ -962,6 +1069,7 @@ export default function App() {
             onNextToMock={handleNextToMock}
             onOpenAi={openAiWith}
             tourHighlightTable={tourOpen ? tourDbTable : null}
+            tourHighlightColumn={tourOpen ? tourDbColumn : null}
           />
         )}
 
@@ -995,6 +1103,7 @@ export default function App() {
             onChangeQueryNosql={(q) =>
               updateProject((p) => ({ ...p, lastQueryNosql: q }))
             }
+            onChangeEngine={handleChangeEngine}
             onNextToUi={() => goToStep("ui")}
             onOpenAi={openAiWith}
             tourDirective={tourOpen ? tourMockDirective : null}
@@ -1007,13 +1116,29 @@ export default function App() {
             pages={activeProject.uiPages}
             schema={dbmlSchema}
             mockData={activeProject.mockData}
+            uiComponents={
+              activeProject.uiComponents ||
+              createDefaultUiComponents(
+                activeProject.name,
+                dbmlSchema.tables.map((t) => t.name)
+              )
+            }
+            styleConfig={activeProject.uiStyleConfig || DEFAULT_UI_STYLE_CONFIG}
+            previewTheme={darkMode ? "dark" : "light"}
             onChangePages={(nextPages) =>
               updateProject((p) => ({ ...p, uiPages: nextPages }))
+            }
+            onChangeUiComponents={(nextComps: UiReusableComponent[]) =>
+              updateProject((p) => ({ ...p, uiComponents: nextComps }))
+            }
+            onChangeStyleConfig={(nextStyle: UiStyleConfig) =>
+              updateProject((p) => ({ ...p, uiStyleConfig: nextStyle }))
             }
             onAddLiveRow={handleAddLiveRow}
             onNextToProject={() => goToStep("project")}
             onOpenAi={openAiWith}
             tourPageId={tourOpen ? tourUiPageId : null}
+            tourDirective={tourOpen ? tourUiDirective : null}
           />
         )}
 
@@ -1024,6 +1149,9 @@ export default function App() {
             onChangeConfig={(nextCfg) =>
               updateProject((p) => ({ ...p, projectConfig: nextCfg }))
             }
+            onChangeStyleConfig={(nextStyle: UiStyleConfig) =>
+              updateProject((p) => ({ ...p, uiStyleConfig: nextStyle }))
+            }
             onChangeCustomFiles={(nextFiles: GeneratedFile[]) =>
               updateProject((p) => ({ ...p, customFiles: nextFiles }))
             }
@@ -1032,14 +1160,22 @@ export default function App() {
         )}
       </main>
 
-      {/* AI Copilot Slide-Over */}
+      {/* AI Copilot & Provider Settings Slide-Over */}
       <AiAssistantDrawer
         open={aiOpen}
         step={step}
+        initialTab={aiDrawerTab}
         initialPrompt={aiPresetPrompt}
         projectContext={projectContext}
-        onClose={() => setAiOpen(false)}
+        onClose={() => {
+          setAiOpen(false);
+          setAiDrawerTab("chat");
+        }}
         onApplyStructured={handleApplyStructured}
+        onSettingsUpdated={(nextSettings) => {
+          setServerAiSettings(nextSettings);
+          showNotice("Pengaturan provider AI Generate & AI TTS diterapkan.");
+        }}
       />
 
       {/* Unified Multi-Stage Animated Story Tour & Dual TTS Overlay */}
@@ -1053,6 +1189,11 @@ export default function App() {
         dbObjects={activeProject.dbObjects || []}
         steps={tourSteps}
         customQuery={tourCustomQuery}
+        ttsSettings={serverAiSettings.tts}
+        onOpenTtsSettings={() => {
+          setAiDrawerTab("settings");
+          setAiOpen(true);
+        }}
         onChangeScope={(nextScope) => {
           setTourStageAnchor(step);
           setTourScope(nextScope);

@@ -8,13 +8,31 @@ import type {
   StepId,
   StudioProject,
   UiPage,
+  UiStyleConfig,
 } from "../types/studio";
 import { buildBpmnStoryTour } from "./bpmnTour";
 import { formatRelationCardinality } from "./dbmlParser";
 import { sqlToNosqlQuery } from "./queryConverter";
+import { CSS_FRAMEWORKS, DEFAULT_UI_STYLE_CONFIG } from "./uiFrameworkStyles";
+import { FRONTEND_FRAMEWORKS, resolveFrontendFramework } from "./frontendFrameworks";
+import {
+  CICD_LABELS,
+  getTechOption,
+  resolvePlatformStacks,
+  resolvePlatformTargets,
+} from "./platformArchitecture";
+import { resolveSelectedSkillIds } from "./blueprintSkills";
 
 export type TourScope = "stage" | "full";
 export type TourAnimationStyle = "pulse" | "spotlight" | "flow";
+
+export type TourUiActionTrigger =
+  | "highlight"
+  | "click"
+  | "open_modal"
+  | "submit_form"
+  | "navigate"
+  | "run_query";
 
 export interface StudioTourStep {
   key: string;
@@ -23,6 +41,7 @@ export interface StudioTourStep {
   stageLabel: string;
   title: string;
   subtitle?: string;
+  goal: string;
   narration: string;
   pauseAfterMs: number;
   animationStyle?: TourAnimationStyle;
@@ -37,14 +56,29 @@ export interface StudioTourStep {
   targetTable?: string;
   apiEndpoint?: string;
   dbTable?: string;
+  dbColumn?: string;
+  dbColumnMeta?: string;
   mockTab?: "table" | "query" | "objects";
   demoQuerySql?: string;
   demoQueryNosql?: string;
   autoRunQuery?: boolean;
+  uiViewMode?: "foundation" | "grapes" | "code";
   uiPageId?: string;
   uiRoute?: string;
+  uiComponentId?: string;
+  uiActionTrigger?: TourUiActionTrigger;
   projectSection?: "config" | "preview";
 }
+
+const PLATFORM_LABELS: Record<string, string> = {
+  "web-fullstack": "Web Fullstack (Frontend SPA + Backend API + Database)",
+  "web-spa": "Web SPA (React + REST/GraphQL eksternal)",
+  "mobile-flutter": "Mobile Flutter (Android & iOS lintas platform)",
+  "mobile-rn": "Mobile React Native (Android & iOS berbasis TypeScript)",
+  "desktop-app": "Desktop Native (Tauri / Electron / Windows-macOS-Linux)",
+  "backend-api": "Backend API / Microservice (REST + Database Engine)",
+  monorepo: "Monorepo Multi-Platform (Web + Mobile + Desktop + Shared Contracts)",
+};
 
 export interface TourQueryPreset {
   id: string;
@@ -158,33 +192,47 @@ export function buildBpmnStageTourSteps(
   options?: { maxDepth?: number; maxSteps?: number; defaultPauseMs?: number }
 ): StudioTourStep[] {
   const raw = buildBpmnStoryTour(rootDiagramId, diagrams, reusableComponents, options);
-  return raw.map((s, idx) => ({
-    key: `bpmn:${s.key}`,
-    stepIndex: idx,
-    stage: "bpmn",
-    stageLabel: STAGE_LABELS.bpmn,
-    title: s.label,
-    subtitle: s.diagramDomain ? `${s.diagramDomain} · ${s.diagramName}` : s.diagramName,
-    narration: s.narration,
-    pauseAfterMs: s.pauseAfterMs,
-    animationStyle: s.nodeType === "call_activity" ? "flow" : "spotlight",
-    diagramId: s.diagramId,
-    diagramName: s.diagramName,
-    diagramDomain: s.diagramDomain,
-    nodeId: s.nodeId,
-    actorRole: s.actorRole || s.lane,
-    slaDuration: s.slaDuration,
-    dbOperation: s.dbOperation,
-    targetTable: s.targetTable,
-    apiEndpoint: s.apiEndpoint,
-    uiRoute: s.targetUiRoute,
-  }));
+  return raw.map((s, idx) => {
+    const goal =
+      s.dbOperation && s.targetTable
+        ? `Menjalankan aksi ${s.dbOperation} ke tabel/koleksi ${s.targetTable} secara terukur.`
+        : s.linkedDiagramName
+        ? `Menghubungkan alur ke sub-proses "${s.linkedDiagramName}" agar komponen dapat dipakai ulang.`
+        : s.targetUiRoute
+        ? `Mengarahkan pengguna ke layar ${s.targetUiRoute} sesuai urutan proses bisnis.`
+        : `Memastikan peran ${s.actorRole || s.lane} menyelesaikan langkah "${s.label}" tepat waktu${
+            s.slaDuration ? ` (SLA ${s.slaDuration})` : ""
+          }.`;
+
+    return {
+      key: `bpmn:${s.key}`,
+      stepIndex: idx,
+      stage: "bpmn",
+      stageLabel: STAGE_LABELS.bpmn,
+      title: s.label,
+      subtitle: s.diagramDomain ? `${s.diagramDomain} · ${s.diagramName}` : s.diagramName,
+      goal,
+      narration: s.narration,
+      pauseAfterMs: s.pauseAfterMs,
+      animationStyle: s.nodeType === "call_activity" ? "flow" : "spotlight",
+      diagramId: s.diagramId,
+      diagramName: s.diagramName,
+      diagramDomain: s.diagramDomain,
+      nodeId: s.nodeId,
+      actorRole: s.actorRole || s.lane,
+      slaDuration: s.slaDuration,
+      dbOperation: s.dbOperation,
+      targetTable: s.targetTable,
+      apiEndpoint: s.apiEndpoint,
+      uiRoute: s.targetUiRoute,
+    };
+  });
 }
 
 export function buildDbmlTourSteps(
   schema: DbmlSchema,
   dbEngine: DatabaseEngine,
-  maxTables = 8
+  maxTables = 6
 ): StudioTourStep[] {
   const steps: StudioTourStep[] = [];
   const totalTables = schema.tables.length;
@@ -202,9 +250,10 @@ export function buildDbmlTourSteps(
     stageLabel: STAGE_LABELS.dbml,
     title: `Arsitektur Skema ${engineLabel}`,
     subtitle: `${totalTables} tabel/koleksi · ${totalRefs} relasi aktif`,
+    goal: "Memetakan seluruh entitas, tipe kolom, panjang data, dan relasi ERD yang bersih tanpa garis tumpang tindih.",
     narration: `Di tahap skema database ini, seluruh proses bisnis diterjemahkan ke ${totalTables} ${
       dbEngine === "nosql" ? "koleksi dokumen" : "tabel relasional"
-    } dengan ${totalRefs} relasi (${oneToOne} One to One, ${oneToMany} One to Many, dan ${manyToMany} Many to Many). Semua tipe data, panjang kolom, Primary Key, dan Foreign Key dapat langsung disunting secara visual maupun lewat editor kode.`,
+    } dengan ${totalRefs} relasi (${oneToOne} One to One, ${oneToMany} One to Many, dan ${manyToMany} Many to Many). Semua panah relasi dirutekan melalui jalur terpisah agar mudah dibaca dari hulu ke hilir.`,
     pauseAfterMs: 3000,
     animationStyle: "pulse",
     dbTable: schema.tables[0]?.name,
@@ -229,8 +278,8 @@ export function buildDbmlTourSteps(
     ...schema.tables.filter((t) => !keyNames.includes(t.name)),
   ].slice(0, maxTables);
 
-  prioritized.forEach((tbl, idx) => {
-    const pkCols = tbl.columns.filter((c) => c.pk).map((c) => c.name);
+  prioritized.forEach((tbl) => {
+    const pkCols = tbl.columns.filter((c) => c.pk);
     const outRefs = schema.refs.filter((r) => r.fromTable === tbl.name);
     const inRefs = schema.refs.filter((r) => r.toTable === tbl.name);
     const relSentences = [...outRefs.slice(0, 2)].map((r) => {
@@ -246,17 +295,71 @@ export function buildDbmlTourSteps(
 
     steps.push({
       key: `dbml:table:${tbl.name}`,
-      stepIndex: idx + 1,
+      stepIndex: steps.length,
       stage: "dbml",
       stageLabel: STAGE_LABELS.dbml,
       title: `Entitas ${tbl.name}`,
-      subtitle: `${tbl.columns.length} kolom · PK: ${pkCols.join(", ") || "—"}`,
+      subtitle: `${tbl.columns.length} kolom · PK: ${pkCols.map((c) => c.name).join(", ") || "—"}`,
+      goal: `Memahami peran tabel "${tbl.name}" beserta relasi keluar/masuk di sistem.`,
       narration: `Mari sorot entitas "${tbl.name}". Struktur ini menyimpan ${tbl.columns.length} atribut termasuk kunci utama ${
-        pkCols.join(", ") || "standar"
+        pkCols.map((c) => c.name).join(", ") || "standar"
       }. ${relText}`,
-      pauseAfterMs: 2600,
+      pauseAfterMs: 2400,
       animationStyle: "spotlight",
       dbTable: tbl.name,
+    });
+
+    // Field-level spotlight for Primary Key & key Foreign Key / typed column
+    const focusCols = [
+      ...pkCols.slice(0, 1),
+      ...tbl.columns.filter((c) =>
+        outRefs.some((r) => r.fromColumn === c.name)
+      ).slice(0, 1),
+      ...tbl.columns.filter(
+        (c) => !c.pk && !outRefs.some((r) => r.fromColumn === c.name) && /\(/.test(c.type)
+      ).slice(0, 1),
+    ].slice(0, 2);
+
+    focusCols.forEach((col) => {
+      const fkRef = outRefs.find((r) => r.fromColumn === col.name);
+      const lengthMatch = col.type.match(/\(([^)]+)\)/);
+      const baseType = col.type.replace(/\([^)]*\)/, "");
+      const roleLabel = col.pk
+        ? "Primary Key (PK)"
+        : fkRef
+        ? `Foreign Key (FK → ${fkRef.toTable}.${fkRef.toColumn})`
+        : "Atribut Data";
+      const constraints = [
+        col.notNull ? "wajib diisi (NOT NULL)" : null,
+        col.unique ? "unik (UNIQUE)" : null,
+        col.increment ? "auto increment" : null,
+      ].filter(Boolean);
+
+      const lengthDesc = lengthMatch
+        ? ` dengan panjang/presisi ${lengthMatch[1]}`
+        : "";
+
+      steps.push({
+        key: `dbml:col:${tbl.name}.${col.name}`,
+        stepIndex: steps.length,
+        stage: "dbml",
+        stageLabel: STAGE_LABELS.dbml,
+        title: `Field ${tbl.name}.${col.name}`,
+        subtitle: `${col.type} · ${roleLabel}`,
+        goal: `Memeriksa spesifikasi teknis kolom ${col.name} (${col.type}) sebagai ${roleLabel}.`,
+        narration: `Fokus ke field "${col.name}" pada "${tbl.name}". Kolom ini bertipe ${baseType}${lengthDesc} dan berperan sebagai ${roleLabel}${
+          constraints.length > 0 ? `, dengan aturan ${constraints.join(", ")}` : ""
+        }.${
+          fkRef
+            ? ` Koneksi ini menjamin konsistensi referensi ke ${fkRef.toTable}.${fkRef.toColumn} (${formatRelationCardinality(fkRef.relation, dbEngine).label}).`
+            : ""
+        }`,
+        pauseAfterMs: 2500,
+        animationStyle: "spotlight",
+        dbTable: tbl.name,
+        dbColumn: col.name,
+        dbColumnMeta: `${col.type} · ${roleLabel}`,
+      });
     });
   });
 
@@ -288,7 +391,8 @@ export function buildMockTourSteps(
       stageLabel: STAGE_LABELS.mock,
       title: "Data Uji Realistis & Integritas FK",
       subtitle: `${activeTables.length} tabel terisi · ${totalRows} baris total`,
-      narration: `Tahap Mock Data menyiapkan ${totalRows} baris data uji berbahasa Indonesia pada ${activeTables.length} tabel dengan relasi Foreign Key yang konsisten. Di sini kita sedang melihat isi tabel "${sampleTable}".`,
+      goal: "Memvalidasi struktur baris data tiruan dan konsistensi Foreign Key sebelum diuji dengan query.",
+      narration: `Tahap Mock Data menyiapkan ${totalRows} baris data uji berbahasa Indonesia pada ${activeTables.length} tabel dengan relasi Foreign Key yang konsisten. Anda juga dapat langsung mengganti mode default SQL atau NoSQL dari panel kiri.`,
       pauseAfterMs: 2600,
       animationStyle: "spotlight",
       mockTab: "table",
@@ -301,6 +405,7 @@ export function buildMockTourSteps(
       stageLabel: STAGE_LABELS.mock,
       title: `Simulasi Query Live: ${customQuery?.sql ? "Kustom" : firstPreset.label}`,
       subtitle: dbEngine === "nosql" ? "Mongo Engine (mingo)" : "SQLite 3 WASM",
+      goal: "Membuktikan rancangan skema dapat menjawab kebutuhan agregasi dan analitik bisnis secara nyata.",
       narration: `Sekarang kita berpindah ke Query Console dan menjalankan query langsung secara live untuk melihat imajinasi data nyata. Anda dapat mengubah query melalui panel Atur Query Demo kapan saja saat presentasi.`,
       pauseAfterMs: 3600,
       animationStyle: "flow",
@@ -319,6 +424,7 @@ export function buildMockTourSteps(
       stageLabel: STAGE_LABELS.mock,
       title: `Analisis Lanjutan: ${secondPreset.label}`,
       subtitle: secondPreset.description,
+      goal: "Menguji skenario penyaringan & pengurutan data untuk kebutuhan audit maupun dashboard.",
       narration: `Kita lanjutkan dengan simulasi query "${secondPreset.label}". Hasil ini langsung dihitung dari data mock aktif sehingga perubahan data di tabel maupun konversi SQL ke NoSQL langsung terlihat akurat.`,
       pauseAfterMs: 3200,
       animationStyle: "flow",
@@ -337,6 +443,7 @@ export function buildMockTourSteps(
     stageLabel: STAGE_LABELS.mock,
     title: "Objek Database Profesional",
     subtitle: `${engineObjs.length} objek (${dbEngine.toUpperCase()})`,
+    goal: "Menyimpan logika database reusable (View, Function, Procedure, Trigger) siap ekspor.",
     narration: `Selain data mentah, proyek ini juga membawa ${engineObjs.length} objek database profesional seperti View, Function, Procedure, dan Trigger yang siap diekspor ke skrip SQL maupun MongoDB.`,
     pauseAfterMs: 2800,
     animationStyle: "pulse",
@@ -348,74 +455,142 @@ export function buildMockTourSteps(
 
 export function buildUiTourSteps(
   uiPages: UiPage[],
-  mockData: MockDatasets = {}
+  mockData: MockDatasets = {},
+  styleConfig?: UiStyleConfig,
+  componentCount = 0
 ): StudioTourStep[] {
+  const effectiveStyle = styleConfig || DEFAULT_UI_STYLE_CONFIG;
+  const frontendFw = FRONTEND_FRAMEWORKS[resolveFrontendFramework(effectiveStyle)];
+  const cssFw = CSS_FRAMEWORKS[effectiveStyle.framework];
+
+  const steps: StudioTourStep[] = [
+    {
+      key: "ui:foundation",
+      stepIndex: 0,
+      stage: "ui",
+      stageLabel: STAGE_LABELS.ui,
+      title: `Landasan Komponen & Stack (${frontendFw.shortLabel} + ${cssFw.shortLabel})`,
+      subtitle: `${componentCount || 7} komponen reusable · Dokumentasi & token desain`,
+      goal: `Memilih stack ${frontendFw.label} dengan gaya ${cssFw.label} serta menyiapkan komponen dasar yang konsisten.`,
+      narration: `Di tahap Visual App yang sudah diringkas, kita mulai dari tab Komponen dan Docs dengan stack ${frontendFw.label} dan ${cssFw.label}. Semua komponen reusable lengkap dengan dokumentasi dan kontrak props langsung siap ditarik ke kanvas GrapesJS tanpa duplikasi panel.`,
+      pauseAfterMs: 2800,
+      animationStyle: "pulse",
+      uiViewMode: "foundation",
+      uiPageId: uiPages[0]?.id,
+      uiRoute: uiPages[0]?.route,
+    },
+  ];
+
   if (uiPages.length === 0) {
-    return [
-      {
-        key: "ui:empty",
-        stepIndex: 0,
-        stage: "ui",
-        stageLabel: STAGE_LABELS.ui,
-        title: "Visual App Builder",
-        narration: "Belum ada halaman Visual App. Tambahkan halaman untuk mulai mendesain antarmuka yang terhubung langsung dengan Mock Data.",
-        pauseAfterMs: 2500,
-      },
-    ];
+    return steps;
   }
 
-  return uiPages.map((page, idx) => {
+  uiPages.forEach((page) => {
     const visibleComps = page.components.filter((c) => c.visible);
     const boundTables = Array.from(
       new Set(visibleComps.map((c) => c.tableBinding).filter((t): t is string => Boolean(t)))
     );
     const boundRows = boundTables.reduce((acc, t) => acc + (mockData[t]?.length || 0), 0);
-    const navButtons = visibleComps.filter((c) => c.actionType === "navigate").length;
+    const interactiveComp =
+      visibleComps.find((c) => c.actionType && c.actionType !== "none") ||
+      visibleComps.find((c) => c.type === "button" || c.type === "form" || c.type === "table") ||
+      visibleComps[0];
 
-    return {
-      key: `ui:page:${page.id}`,
-      stepIndex: idx,
+    steps.push({
+      key: `ui:grapes:${page.id}`,
+      stepIndex: steps.length,
       stage: "ui",
       stageLabel: STAGE_LABELS.ui,
-      title: `Halaman ${page.name}`,
-      subtitle: `${page.route} · ${visibleComps.length} komponen`,
-      narration: `Kita membuka halaman "${page.name}" pada rute ${page.route}. Layar ini tersusun dari ${visibleComps.length} komponen visual${
+      title: `Route ${page.name} (${page.route})`,
+      subtitle: `GrapesJS · ${visibleComps.length} blok awal`,
+      goal: `Menyusun route ${page.route} secara drag-and-drop di GrapesJS dengan gaya ${cssFw.shortLabel}.`,
+      narration: `Sekarang kita berpindah ke route "${page.name}" (${page.route}) di kanvas GrapesJS.${
         boundTables.length > 0
-          ? ` yang langsung menarik ${boundRows} baris data dari tabel ${boundTables.slice(0, 3).join(", ")}`
+          ? ` Halaman ini terhubung ke tabel ${boundTables.slice(0, 3).join(", ")} (${boundRows} baris data uji).`
           : ""
-      }${navButtons > 0 ? ` dan memiliki ${navButtons} tombol navigasi antar-halaman` : ""}.`,
-      pauseAfterMs: 2800,
+      } Tarik komponen reusable, atur layout, gaya, layer, atau atribut langsung dari panel kanan GrapesJS.`,
+      pauseAfterMs: 2600,
       animationStyle: "spotlight",
+      uiViewMode: "grapes",
       uiPageId: page.id,
       uiRoute: page.route,
-    };
+      uiComponentId: interactiveComp?.id,
+      uiActionTrigger: interactiveComp?.actionType === "open_modal" ? "open_modal" : "navigate",
+    });
   });
+
+  const leadPage = uiPages[0];
+  steps.push({
+    key: "ui:monaco",
+    stepIndex: steps.length,
+    stage: "ui",
+    stageLabel: STAGE_LABELS.ui,
+    title: `Kode Sumber ${frontendFw.pageTabLabel} di Monaco Editor`,
+    subtitle: `${frontendFw.label} · ${cssFw.label} · ${leadPage.route}`,
+    goal: `Meninjau dan menyempurnakan HTML, CSS, route JSON, dan kode ${frontendFw.shortLabel} siap ekspor.`,
+    narration: `Terakhir, tab Monaco Editor menampilkan kode HTML, CSS, route JSON, serta berkas ${frontendFw.pageTabLabel} untuk ${frontendFw.label}. Seluruh perubahan sinkron langsung dengan unduhan blueprint di tahap Proyek.`,
+    pauseAfterMs: 2700,
+    animationStyle: "flow",
+    uiViewMode: "code",
+    uiPageId: leadPage.id,
+    uiRoute: leadPage.route,
+  });
+
+  return steps.map((s, i) => ({ ...s, stepIndex: i }));
 }
 
 export function buildProjectTourSteps(project: StudioProject): StudioTourStep[] {
   const cfg = project.projectConfig;
+  const styleCfg = project.uiStyleConfig || DEFAULT_UI_STYLE_CONFIG;
+  const frontendFw = FRONTEND_FRAMEWORKS[resolveFrontendFramework(styleCfg)];
+  const cssFw = CSS_FRAMEWORKS[styleCfg.framework];
+  const targets = resolvePlatformTargets(cfg);
+  const stacks = resolvePlatformStacks(cfg, styleCfg);
+  const dbEngine = project.dbEngine || "sql";
+  const engineLabel = dbEngine === "nosql" ? "NoSQL (MongoDB)" : "SQL (PostgreSQL / SQLite)";
+  const skillCount = resolveSelectedSkillIds(cfg, dbEngine).length;
+  const platformHuman = PLATFORM_LABELS[cfg.platform] || cfg.platform.toUpperCase();
+  const stackSummary = targets
+    .map((t) => `${t.toUpperCase()}: ${getTechOption(t, stacks[t]).shortLabel}`)
+    .join(" · ");
+
   return [
     {
-      key: "project:overview",
+      key: "project:platform",
       stepIndex: 0,
       stage: "project",
       stageLabel: STAGE_LABELS.project,
-      title: `Struktur Proyek ${cfg.platform.toUpperCase()}`,
-      subtitle: `Pola: ${cfg.folderPattern} · CI/CD: ${cfg.cicd}`,
-      narration: `Sebagai penutup dari hulu ke hilir, seluruh rancangan BPMN, skema ${(project.dbEngine || "sql").toUpperCase()}, mock data, dan halaman Visual App dikemas otomatis menjadi kerangka proyek ${cfg.platform} berpola ${cfg.folderPattern}.`,
-      pauseAfterMs: 3000,
+      title: `Platform Target: ${cfg.platform.toUpperCase()} (${targets.map((t) => t.toUpperCase()).join(" + ")})`,
+      subtitle: `${targets.includes("web") ? `${frontendFw.shortLabel} + ${cssFw.shortLabel} · ` : ""}${stackSummary} · ${engineLabel}`,
+      goal: "Menjelaskan checklist platform aktif, rekomendasi teknologi base tiap platform, dan frontend stack proyek.",
+      narration: `Proyek "${project.name}" menargetkan platform ${platformHuman} (${targets.map((t) => t.toUpperCase()).join(", ")}) dengan kombinasi ${stackSummary}. Frontend web memakai ${frontendFw.label} + ${cssFw.label} serta database ${engineLabel}.`,
+      pauseAfterMs: 3200,
       animationStyle: "pulse",
       projectSection: "config",
     },
     {
-      key: "project:quality",
+      key: "project:architecture",
       stepIndex: 1,
       stage: "project",
       stageLabel: STAGE_LABELS.project,
-      title: "Kualitas, Keamanan & Siap Rilis",
-      subtitle: `Target coverage ${cfg.coverageTarget}% · ${cfg.security.length} lapis keamanan`,
-      narration: `Proyek dilengkapi strategi pengujian ${cfg.testing.join(", ") || "standar"} dengan target cakupan ${cfg.coverageTarget} persen, serta pengamanan ${cfg.security.join(", ") || "dasar"}. Seluruh berkas kode dan dokumentasi siap diunduh dan dikembangkan tim.`,
-      pauseAfterMs: 3200,
+      title: `Pola Folder & Otomasi Rilis (${cfg.folderPattern})`,
+      subtitle: `Git Flow: ${cfg.gitFlow} · CI/CD: ${CICD_LABELS[cfg.cicd]}`,
+      goal: "Memastikan pola folder, testing, keamanan, dan pipeline CI/CD selaras dengan platform yang dicentang.",
+      narration: `Setiap pilihan platform otomatis mempengaruhi poin 2 sampai 5: struktur folder ${cfg.folderPattern}, ${cfg.testing.length} lapisan pengujian (${cfg.coverageTarget}% coverage), ${cfg.security.length} kontrol keamanan, serta pipeline ${CICD_LABELS[cfg.cicd]}.`,
+      pauseAfterMs: 3100,
+      animationStyle: "spotlight",
+      projectSection: "config",
+    },
+    {
+      key: "project:quality",
+      stepIndex: 2,
+      stage: "project",
+      stageLabel: STAGE_LABELS.project,
+      title: `Blueprint Lengkap + ${skillCount} Skill AI (.zip)`,
+      subtitle: `AGENTS.md · .ai/skills · Starter Multi-Platform`,
+      goal: "Memverifikasi starter tiap platform, migrasi, auth/RBAC, serta koleksi skill AI profesional siap diunduh.",
+      narration: `Unduhan blueprint .zip kini menyertakan starter tiap platform aktif, kontrak bersama, migrasi dan seeder, login RBAC, API CRUD, serta ${skillCount} skill AI profesional lengkap dengan AGENTS.md dan template prompt untuk menjaga kode, keamanan, dan pengembangan fitur kedepan.`,
+      pauseAfterMs: 3300,
       animationStyle: "spotlight",
       projectSection: "preview",
     },
@@ -454,7 +629,12 @@ export function buildStageTourSteps(
     );
   }
   if (stage === "ui") {
-    return buildUiTourSteps(project.uiPages || [], project.mockData);
+    return buildUiTourSteps(
+      project.uiPages || [],
+      project.mockData,
+      project.uiStyleConfig,
+      project.uiComponents?.length || 0
+    );
   }
   return buildProjectTourSteps(project);
 }
@@ -500,7 +680,12 @@ export function buildFullSystemTourSteps(
       project.dbObjects || [],
       options?.customQuery
     ),
-    ...buildUiTourSteps((project.uiPages || []).slice(0, 5), project.mockData),
+    ...buildUiTourSteps(
+      (project.uiPages || []).slice(0, 4),
+      project.mockData,
+      project.uiStyleConfig,
+      project.uiComponents?.length || 0
+    ),
     ...buildProjectTourSteps(project),
   ];
 
@@ -520,6 +705,10 @@ export function exportStudioTourMarkdown(
   steps.forEach((s, idx) => {
     lines.push(`## ${idx + 1}. [${s.stageLabel}] ${s.title}`);
     if (s.subtitle) lines.push(`- **Konteks**: ${s.subtitle}`);
+    if (s.goal) lines.push(`- **Tujuan**: ${s.goal}`);
+    if (s.dbColumn) lines.push(`- **Fokus Field**: \`${s.dbTable}.${s.dbColumn}\` (${s.dbColumnMeta || ""})`);
+    if (s.uiViewMode) lines.push(`- **Mode Visual App**: \`${s.uiViewMode}\``);
+    if (s.uiComponentId) lines.push(`- **Aksi UI**: \`${s.uiActionTrigger || "highlight"}\` pada \`${s.uiComponentId}\``);
     if (s.demoQuerySql) {
       lines.push(`- **Query Demo SQL**: \`${s.demoQuerySql}\``);
     }
@@ -527,7 +716,7 @@ export function exportStudioTourMarkdown(
       lines.push(`- **Query Demo NoSQL**: \`${s.demoQueryNosql}\``);
     }
     if (s.uiRoute) lines.push(`- **Rute UI**: \`${s.uiRoute}\``);
-    lines.push(`- **Narasi**: ${s.narration}`);
+    lines.push(`- **Penjelasan**: ${s.narration}`);
     lines.push(`- **Jeda pindah**: ${(s.pauseAfterMs / 1000).toFixed(1)} detik`);
     lines.push("");
   });

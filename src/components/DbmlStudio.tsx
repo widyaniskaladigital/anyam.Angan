@@ -51,6 +51,7 @@ import {
   StudioMonacoEditor,
   type StudioAutocompleteContext,
 } from "./StudioMonacoEditor";
+import { computeCleanErdRoutes } from "../lib/dbmlRouting";
 
 interface DbmlStudioProps {
   engine: DatabaseEngine;
@@ -66,6 +67,7 @@ interface DbmlStudioProps {
   onNextToMock: () => void;
   onOpenAi: (presetPrompt?: string) => void;
   tourHighlightTable?: string | null;
+  tourHighlightColumn?: string | null;
 }
 
 const CARD_W = 248;
@@ -144,6 +146,7 @@ export function DbmlStudio({
   onNextToMock,
   onOpenAi,
   tourHighlightTable,
+  tourHighlightColumn,
 }: DbmlStudioProps) {
   const [rightView, setRightView] = useState<"erd" | "ddl">("erd");
   const [copied, setCopied] = useState(false);
@@ -170,6 +173,11 @@ export function DbmlStudio({
     if (!tourHighlightTable) return;
     setRightView("erd");
     const timer = window.setTimeout(() => {
+      const colEl = tourHighlightColumn
+        ? (canvasRef.current?.querySelector(
+            `[data-table-col="${tourHighlightTable}.${tourHighlightColumn}"]`
+          ) as HTMLElement | null)
+        : null;
       const card = canvasRef.current?.querySelector(
         `[data-table-card="${tourHighlightTable}"]`
       ) as HTMLElement | null;
@@ -177,14 +185,16 @@ export function DbmlStudio({
       if (!card || !container) return;
       const overlayReserve = 250;
       const visibleH = Math.max(200, container.clientHeight - overlayReserve);
-      const centerY = card.offsetTop + card.offsetHeight / 2;
+      const targetOffsetTop = colEl
+        ? card.offsetTop + colEl.offsetTop + colEl.offsetHeight / 2
+        : card.offsetTop + card.offsetHeight / 2;
       const centerX = card.offsetLeft + card.offsetWidth / 2;
-      const top = Math.max(0, centerY - visibleH / 2);
+      const top = Math.max(0, targetOffsetTop - visibleH / 2);
       const left = Math.max(0, centerX - container.clientWidth / 2);
       container.scrollTo({ top, left, behavior: "smooth" });
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [tourHighlightTable]);
+  }, [tourHighlightTable, tourHighlightColumn]);
 
   const schema: DbmlSchema = useMemo(
     () => (engine === "nosql" ? parseNosqlSchema(nosqlSchema) : parseDbml(dbml)),
@@ -265,24 +275,49 @@ export function DbmlStudio({
     const colsPerRow = schema.tables.length >= 8 ? 4 : 3;
     const col = idx % colsPerRow;
     const row = Math.floor(idx / colsPerRow);
-    return { x: 40 + col * 364, y: 36 + row * 340 };
+    return { x: 48 + col * 412, y: 44 + row * 372 };
   };
 
   const autoArrange = () => {
     const colsPerRow = schema.tables.length >= 8 ? 4 : 3;
     const next: Record<string, { x: number; y: number }> = {};
-    let currentY = 36;
+    let currentY = 44;
     for (let r = 0; r < schema.tables.length; r += colsPerRow) {
       const slice = schema.tables.slice(r, r + colsPerRow);
-      let maxH = 180;
+      let maxH = 190;
       slice.forEach((t, cIdx) => {
-        next[t.name] = { x: 36 + cIdx * 364, y: currentY };
+        next[t.name] = { x: 48 + cIdx * 412, y: currentY };
         maxH = Math.max(maxH, getCardHeight(t.columns.length));
       });
-      currentY += maxH + 56;
+      currentY += maxH + 84;
     }
     onChangePositions(next);
   };
+
+  const cleanRoutes = useMemo(() => {
+    const boxes: Record<string, { x: number; y: number; w: number; h: number }> = {};
+    schema.tables.forEach((t, idx) => {
+      const p = getPos(t.name, idx);
+      boxes[t.name] = { x: p.x, y: p.y, w: CARD_W, h: getCardHeight(t.columns.length) };
+    });
+    return computeCleanErdRoutes({
+      refs: schema.refs,
+      boxes,
+      laneStep: 11,
+      stubLength: 26,
+      columnAnchorY: (tableName, columnName) => {
+        const idx = schema.tables.findIndex((t) => t.name === tableName);
+        if (idx === -1) return null;
+        const table = schema.tables[idx];
+        const pos = getPos(tableName, idx);
+        const cIdx = Math.max(
+          0,
+          table.columns.findIndex((c) => c.name === columnName)
+        );
+        return pos.y + HEADER_H + cIdx * ROW_H + ROW_H / 2;
+      },
+    });
+  }, [schema, erdPositions]);
 
   const openAddField = (tableName: string) => {
     const fallbackTarget =
@@ -927,35 +962,19 @@ export function DbmlStudio({
                     height={maxBoardHeight}
                     className="absolute inset-0 pointer-events-none"
                   >
-                    {schema.refs.map((ref) => {
-                      const fIdx = schema.tables.findIndex((t) => t.name === ref.fromTable);
-                      const tIdx = schema.tables.findIndex((t) => t.name === ref.toTable);
-                      if (fIdx === -1 || tIdx === -1) return null;
-                      const fTable = schema.tables[fIdx];
-                      const tTable = schema.tables[tIdx];
-                      const fPos = getPos(fTable.name, fIdx);
-                      const tPos = getPos(tTable.name, tIdx);
-                      const fcIdx = Math.max(
-                        0,
-                        fTable.columns.findIndex((c) => c.name === ref.fromColumn)
-                      );
-                      const tcIdx = Math.max(
-                        0,
-                        tTable.columns.findIndex((c) => c.name === ref.toColumn)
-                      );
-
-                      const fy = fPos.y + HEADER_H + fcIdx * ROW_H + ROW_H / 2;
-                      const ty = tPos.y + HEADER_H + tcIdx * ROW_H + ROW_H / 2;
-
-                      const fRight = fPos.x <= tPos.x;
-                      const sx = fRight ? fPos.x + CARD_W : fPos.x;
-                      const ex = fRight ? tPos.x : tPos.x + CARD_W;
-                      const mx = (sx + ex) / 2;
+                    {cleanRoutes.map((route) => {
+                      const ref = schema.refs.find((r) => r.id === route.refId);
+                      if (!ref) return null;
 
                       const isTourConn = Boolean(
                         tourHighlightTable &&
-                          (ref.fromTable === tourHighlightTable ||
-                            ref.toTable === tourHighlightTable)
+                          (tourHighlightColumn
+                            ? (ref.fromTable === tourHighlightTable &&
+                                ref.fromColumn === tourHighlightColumn) ||
+                              (ref.toTable === tourHighlightTable &&
+                                ref.toColumn === tourHighlightColumn)
+                            : ref.fromTable === tourHighlightTable ||
+                              ref.toTable === tourHighlightTable)
                       );
                       const strokeColor = isTourConn
                         ? "#10B981"
@@ -970,33 +989,36 @@ export function DbmlStudio({
                       return (
                         <g
                           key={ref.id}
+                          data-erd-route={ref.id}
                           style={{
                             opacity:
                               tourHighlightTable && !isTourConn ? 0.14 : 1,
-                            transition: "opacity 0.25s ease",
+                            transition: "opacity 0.2s ease",
                           }}
                         >
                           <path
-                            d={`M ${sx} ${fy} C ${mx} ${fy}, ${mx} ${ty}, ${ex} ${ty}`}
+                            d={route.d}
                             fill="none"
                             stroke={strokeColor}
-                            strokeWidth={isTourConn ? 2.6 : 1.6}
-                            strokeOpacity={isTourConn ? 1 : 0.75}
+                            strokeWidth={isTourConn ? 2.8 : 1.5}
+                            strokeOpacity={isTourConn ? 1 : 0.78}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
                             strokeDasharray={
                               ref.relation === "<>"
-                                ? "3 3"
+                                ? "4 3"
                                 : engine === "nosql"
-                                ? "5 4"
+                                ? "6 4"
                                 : undefined
                             }
                           />
-                          {/* Crow's foot / cardinality endpoint indicators */}
-                          <circle cx={sx} cy={fy} r={3.5} fill={strokeColor} />
+                          {/* Clean cardinality endpoint indicators */}
+                          <circle cx={route.startX} cy={route.startY} r={3.5} fill={strokeColor} />
                           <circle
-                            cx={ex}
-                            cy={ty}
+                            cx={route.endX}
+                            cy={route.endY}
                             r={3.5}
-                            fill="#FFFFFF"
+                            className="fill-white dark:fill-[#111827]"
                             stroke={strokeColor}
                             strokeWidth={1.6}
                           />
@@ -1005,49 +1027,41 @@ export function DbmlStudio({
                     })}
                   </svg>
 
-                  {/* Clickable Cardinality Labels on Relation Arrows */}
-                  {schema.refs.map((ref) => {
-                    const fIdx = schema.tables.findIndex((t) => t.name === ref.fromTable);
-                    const tIdx = schema.tables.findIndex((t) => t.name === ref.toTable);
-                    if (fIdx === -1 || tIdx === -1) return null;
-                    const fTable = schema.tables[fIdx];
-                    const tTable = schema.tables[tIdx];
-                    const fPos = getPos(fTable.name, fIdx);
-                    const tPos = getPos(tTable.name, tIdx);
-                    const fcIdx = Math.max(
-                      0,
-                      fTable.columns.findIndex((c) => c.name === ref.fromColumn)
+                  {/* Clickable Non-Overlapping Cardinality Labels */}
+                  {cleanRoutes.map((route) => {
+                    const ref = schema.refs.find((r) => r.id === route.refId);
+                    if (!ref) return null;
+                    const isTourConn = Boolean(
+                      tourHighlightTable &&
+                        (tourHighlightColumn
+                          ? (ref.fromTable === tourHighlightTable &&
+                              ref.fromColumn === tourHighlightColumn) ||
+                            (ref.toTable === tourHighlightTable &&
+                              ref.toColumn === tourHighlightColumn)
+                          : ref.fromTable === tourHighlightTable ||
+                            ref.toTable === tourHighlightTable)
                     );
-                    const tcIdx = Math.max(
-                      0,
-                      tTable.columns.findIndex((c) => c.name === ref.toColumn)
-                    );
-                    const fy = fPos.y + HEADER_H + fcIdx * ROW_H + ROW_H / 2;
-                    const ty = tPos.y + HEADER_H + tcIdx * ROW_H + ROW_H / 2;
-                    const fRight = fPos.x <= tPos.x;
-                    const sx = fRight ? fPos.x + CARD_W : fPos.x;
-                    const ex = fRight ? tPos.x : tPos.x + CARD_W;
-                    const lx = (sx + ex) / 2;
-                    const ly = (fy + ty) / 2;
                     const refMeta = nosqlFieldMeta[`${ref.fromTable}.${ref.fromColumn}`];
                     const info = formatRelationCardinality(
                       ref.relation,
                       engine,
                       refMeta?.refMode
                     );
-                    const labelColor =
-                      ref.relation === "-"
-                        ? "border-[#F59E0B] bg-[#FFFBEB] text-[#92400E]"
-                        : ref.relation === "<>"
-                        ? "border-[#9333EA] bg-[#FAF5FF] text-[#6B21A8]"
-                        : engine === "nosql"
-                        ? "border-[#16A34A] bg-[#F0FDF4] text-[#166534]"
-                        : "border-[#2563EB]/60 bg-white text-[#1D4ED8]";
+                    const labelColor = isTourConn
+                      ? "border-[#059669] bg-[#ECFDF5] text-[#047857] z-40"
+                      : ref.relation === "-"
+                      ? "border-[#F59E0B] bg-[#FFFBEB] text-[#92400E] z-30"
+                      : ref.relation === "<>"
+                      ? "border-[#9333EA] bg-[#FAF5FF] text-[#6B21A8] z-30"
+                      : engine === "nosql"
+                      ? "border-[#16A34A] bg-[#F0FDF4] text-[#166534] z-30"
+                      : "border-[#2563EB]/60 bg-white text-[#1D4ED8] z-30";
 
                     return (
                       <button
                         key={`lbl_${ref.id}`}
                         type="button"
+                        data-erd-label={ref.id}
                         onClick={() =>
                           setEditingRef({
                             ref,
@@ -1059,11 +1073,12 @@ export function DbmlStudio({
                         }
                         title={`${ref.fromTable}.${ref.fromColumn} → ${ref.toTable}.${ref.toColumn} (${info.label} · ${info.routeNote}). Klik untuk ubah.`}
                         style={{
-                          left: lx,
-                          top: ly,
+                          left: route.labelX,
+                          top: route.labelY,
                           transform: "translate(-50%, -50%)",
+                          opacity: tourHighlightTable && !isTourConn ? 0.16 : 1,
                         }}
-                        className={`absolute z-30 px-1.5 py-0.5 rounded-full border shadow-sm text-[9.5px] font-semibold whitespace-nowrap leading-none hover:scale-105 transition-transform ${labelColor}`}
+                        className={`absolute px-1.5 py-0.5 rounded-full border shadow-sm text-[9px] font-semibold whitespace-nowrap leading-none hover:scale-105 transition-transform ${labelColor}`}
                       >
                         {engine === "nosql"
                           ? ref.relation === "-"
@@ -1181,6 +1196,10 @@ export function DbmlStudio({
                           {table.columns.map((col) => {
                             const isFk = fkColumns.has(`${table.name}.${col.name}`);
                             const meta = nosqlFieldMeta[`${table.name}.${col.name}`];
+                            const isTourCol =
+                              isTourTarget &&
+                              Boolean(tourHighlightColumn) &&
+                              col.name === tourHighlightColumn;
                             const typeDisplay =
                               engine === "nosql"
                                 ? `${meta?.type || col.type}${
@@ -1191,9 +1210,14 @@ export function DbmlStudio({
                               <button
                                 key={col.name}
                                 type="button"
+                                data-table-col={`${table.name}.${col.name}`}
                                 onClick={() => openEditField(table.name, col)}
                                 title="Klik untuk edit tipe, panjang, PK, FK, atau hapus field"
-                                className="w-full h-[26px] px-3 hover:bg-[#EFF6FF] flex items-center justify-between gap-2 text-[11px] text-left transition-colors"
+                                className={`w-full h-[26px] px-3 flex items-center justify-between gap-2 text-[11px] text-left transition-colors ${
+                                  isTourCol
+                                    ? "bg-[#D1FAE5] ring-2 ring-inset ring-[#059669] text-[#064E3B] font-semibold"
+                                    : "hover:bg-[#EFF6FF]"
+                                }`}
                               >
                                 <span className="flex items-center gap-1.5 min-w-0 font-mono text-[#0F172A]">
                                   {col.pk ? (
@@ -1208,8 +1232,17 @@ export function DbmlStudio({
                                       ? "_id"
                                       : col.name}
                                   </span>
+                                  {isTourCol && (
+                                    <span className="px-1 py-0 rounded bg-[#059669] text-white text-[8px] font-sans font-bold uppercase shrink-0">
+                                      {col.pk ? "PK" : isFk ? "FK" : "Fokus"}
+                                    </span>
+                                  )}
                                 </span>
-                                <span className="text-[10px] font-mono text-[#64748B] shrink-0">
+                                <span
+                                  className={`text-[10px] font-mono shrink-0 ${
+                                    isTourCol ? "text-[#065F46] font-bold" : "text-[#64748B]"
+                                  }`}
+                                >
                                   {typeDisplay}
                                 </span>
                               </button>

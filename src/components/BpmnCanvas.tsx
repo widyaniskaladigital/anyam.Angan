@@ -1370,7 +1370,7 @@ export function BpmnCanvas({
                   markerHeight="6"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+                  <path d="M 0 1 L 10 5 L 0 9 z" className="fill-[#475569] dark:fill-[#94A3B8]" />
                 </marker>
                 <marker
                   id="bpmn-arrow-active"

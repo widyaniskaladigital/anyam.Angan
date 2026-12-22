@@ -1,6 +1,25 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, Send, Sparkles, X, Check } from "lucide-react";
+import {
+  Check,
+  Loader2,
+  MessageSquare,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  X,
+} from "lucide-react";
 import type { AiStatus, StepId } from "../types/studio";
+import {
+  ALLOWED_GEMINI_TEXT_MODELS,
+  ALLOWED_GEMINI_VOICES,
+  DEFAULT_AI_SETTINGS,
+  type AiGenerateProvider,
+  type AiTtsProvider,
+  type CustomAuthHeaderType,
+  type ServerAiSettings,
+} from "../lib/aiSettingsUtils";
 
 interface AiMessage {
   id: string;
@@ -16,9 +35,11 @@ interface AiAssistantDrawerProps {
   open: boolean;
   step: StepId;
   initialPrompt?: string;
+  initialTab?: "chat" | "settings";
   projectContext: string;
   onClose: () => void;
   onApplyStructured: (step: StepId, data: Record<string, unknown>) => string | null;
+  onSettingsUpdated?: (settings: ServerAiSettings, status: AiStatus) => void;
 }
 
 const STEP_LABELS: Record<StepId, string> = {
@@ -43,8 +64,9 @@ const QUICK_PROMPTS: Record<StepId, string[]> = {
     "Buatkan dataset mockup realistis bahasa Indonesia sesuai tabel DBML.",
   ],
   ui: [
-    "Berikan saran perbaikan UX agar alur pengguna lebih ringkas.",
-    "Rancang susunan komponen halaman utama berdasarkan entitas DBML.",
+    "Buatkan 3 komponen UI reusable (card, tabel, form) lengkap dengan dokumentasi, props, HTML/CSS, dan kode komponen.",
+    "Rekomendasikan kombinasi Frontend Framework (React, Next.js, Vue, Nuxt, SvelteKit, Angular, Astro) dan CSS Framework terbaik.",
+    "Rancang susunan halaman & route utama berdasarkan entitas DBML.",
   ],
   project: [
     "Bandingkan Feature-Based vs Clean Architecture untuk skala proyek ini.",
@@ -52,24 +74,54 @@ const QUICK_PROMPTS: Record<StepId, string[]> = {
   ],
 };
 
+function StatusDot({ ok, label }: { ok?: boolean; label: string }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+        ok
+          ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]"
+          : "bg-[#FEF3C7] border-[#FDE68A] text-[#92400E]"
+      }`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full ${ok ? "bg-[#059669]" : "bg-[#D97706]"}`}
+      />
+      <span className="font-mono">{label}</span>
+      <span className="font-sans">{ok ? "Tersedia" : "Belum disetel"}</span>
+    </span>
+  );
+}
+
 export function AiAssistantDrawer({
   open,
   step,
   initialPrompt,
+  initialTab = "chat",
   projectContext,
   onClose,
   onApplyStructured,
+  onSettingsUpdated,
 }: AiAssistantDrawerProps) {
-  const [provider, setProvider] = useState<"gemini" | "openai">("gemini");
-  const [geminiModel, setGeminiModel] = useState("gemini-helium");
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
+  const [drawerTab, setDrawerTab] = useState<"chat" | "settings">(initialTab);
+  const [settings, setSettings] = useState<ServerAiSettings>(DEFAULT_AI_SETTINGS);
   const [mode, setMode] = useState<"chat" | "apply">("chat");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [messages, setMessages] = useState<AiMessage[]>([]);
   const [appliedId, setAppliedId] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setDrawerTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   useEffect(() => {
     setApplyError(null);
@@ -77,12 +129,19 @@ export function AiAssistantDrawer({
 
   useEffect(() => {
     if (!open) return;
-    fetch("/api/ai/status")
+    fetch("/api/ai/settings")
       .then((r) => (r.ok ? r.json() : null))
       .then((data: AiStatus | null) => {
         if (data) {
           setStatus(data);
-          if (data.openaiModel) setOpenaiModel(data.openaiModel);
+          if (data.settings) {
+            setSettings(data.settings);
+          } else if (data.openaiModel) {
+            setSettings((prev) => ({
+              ...prev,
+              generate: { ...prev.generate, openaiModel: data.openaiModel },
+            }));
+          }
         }
       })
       .catch(() => {
@@ -93,10 +152,55 @@ export function AiAssistantDrawer({
   useEffect(() => {
     if (open && initialPrompt) {
       setInput(initialPrompt);
+      setDrawerTab("chat");
     }
   }, [open, initialPrompt]);
 
   if (!open) return null;
+
+  const activeGenProvider = settings.generate.provider;
+  const activeGenModel =
+    activeGenProvider === "gemini"
+      ? settings.generate.geminiModel
+      : activeGenProvider === "openai"
+      ? settings.generate.openaiModel
+      : settings.generate.custom.model;
+
+  const saveSettings = async () => {
+    setSavingSettings(true);
+    setSettingsMessage(null);
+    try {
+      const res = await fetch("/api/ai/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSettingsMessage({
+          kind: "error",
+          text: data.error || "Pengaturan provider tidak valid.",
+        });
+      } else {
+        setStatus(data);
+        if (data.settings) {
+          setSettings(data.settings);
+          onSettingsUpdated?.(data.settings, data);
+        }
+        setSettingsMessage({
+          kind: "ok",
+          text: "Pengaturan AI Generate & AI TTS diterapkan di server.",
+        });
+      }
+    } catch {
+      setSettingsMessage({
+        kind: "error",
+        text: "Gagal menyimpan pengaturan ke server.",
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
   const sendPrompt = async (customPrompt?: string, overrideMode?: "chat" | "apply") => {
     const text = (customPrompt ?? input).trim();
@@ -119,8 +223,8 @@ export function AiAssistantDrawer({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          provider,
-          model: provider === "gemini" ? geminiModel : openaiModel,
+          provider: activeGenProvider,
+          model: activeGenModel,
           step,
           mode: activeMode,
           prompt: text,
@@ -170,11 +274,11 @@ export function AiAssistantDrawer({
       role="dialog"
       aria-modal="true"
       aria-label="Asisten AI Rangka"
-      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/25 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/25"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[440px] h-full bg-white border-l border-[#E2E8F0] shadow-2xl flex flex-col"
+        className="w-full max-w-[460px] h-full bg-white border-l border-[#E2E8F0] shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -182,14 +286,14 @@ export function AiAssistantDrawer({
           <div>
             <h2 className="text-sm font-semibold text-[#0F172A] flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-[#2563EB]" />
-              <span>Asisten AI</span>
+              <span>Asisten AI &amp; Provider</span>
             </h2>
             <p className="text-xs text-[#64748B] mt-0.5">
               Konteks aktif: {STEP_LABELS[step]}
             </p>
           </div>
           <div className="flex items-center gap-1">
-            {messages.length > 0 && (
+            {drawerTab === "chat" && messages.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -213,197 +317,612 @@ export function AiAssistantDrawer({
           </div>
         </div>
 
-        {/* Provider & Mode Controls (No raw API key inputs!) */}
-        <div className="p-3.5 bg-[#F8FAFC] border-b border-[#E2E8F0] space-y-2.5">
+        {/* Drawer Tabs: Chat vs Separate AI Generate & AI TTS Provider Settings */}
+        <div className="px-4 pt-3 pb-2 bg-[#F8FAFC] border-b border-[#E2E8F0]">
           <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#E2E8F0]/70 rounded-lg">
             <button
               type="button"
-              onClick={() => setProvider("gemini")}
-              className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
-                provider === "gemini"
+              onClick={() => setDrawerTab("chat")}
+              className={`py-1.5 text-xs font-medium rounded-md flex items-center justify-center gap-1.5 transition-colors ${
+                drawerTab === "chat"
                   ? "bg-white text-[#0F172A] shadow-xs"
                   : "text-[#475569]"
               }`}
             >
-              Gemini (Default)
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Chat &amp; Kanvas</span>
             </button>
             <button
               type="button"
-              onClick={() => setProvider("openai")}
-              className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
-                provider === "openai"
+              onClick={() => setDrawerTab("settings")}
+              className={`py-1.5 text-xs font-medium rounded-md flex items-center justify-center gap-1.5 transition-colors ${
+                drawerTab === "settings"
                   ? "bg-white text-[#0F172A] shadow-xs"
                   : "text-[#475569]"
               }`}
             >
-              OpenAI-Compatible
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>Provider AI &amp; TTS</span>
             </button>
           </div>
-
-          <div className="flex items-center gap-2">
-            {provider === "gemini" ? (
-              <select
-                aria-label="Model Gemini"
-                value={geminiModel}
-                onChange={(e) => setGeminiModel(e.target.value)}
-                className="flex-1 h-8 px-2 text-xs rounded-md border border-[#E2E8F0] bg-white font-mono"
-              >
-                <option value="gemini-helium">gemini-helium</option>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-              </select>
-            ) : (
-              <input
-                type="text"
-                aria-label="Nama model OpenAI-compatible"
-                value={openaiModel}
-                onChange={(e) => setOpenaiModel(e.target.value)}
-                placeholder="gpt-4o-mini"
-                className="flex-1 h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-white font-mono"
-              />
-            )}
-
-            <select
-              aria-label="Mode output AI"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as "chat" | "apply")}
-              className="h-8 px-2 text-xs rounded-md border border-[#E2E8F0] bg-white"
-            >
-              <option value="chat">Saran & Diskusi</option>
-              <option value="apply">Ubah Kanvas (JSON)</option>
-            </select>
-          </div>
-
-          {provider === "openai" && status && !status.openaiConfigured && (
-            <p className="text-[11px] text-[#B45309] leading-snug">
-              Konfigurasikan <span className="font-mono">OPENAI_API_KEY</span> (dan
-              opsional <span className="font-mono">OPENAI_API_BASE</span>) di{" "}
-              <strong>Settings &gt; Secrets</strong> server untuk memakai provider lain.
-            </p>
-          )}
         </div>
 
-        {/* Messages */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {messages.length === 0 && (
-            <div className="space-y-3">
-              <p className="text-xs text-[#64748B] leading-relaxed">
-                Tanyakan saran arsitektur atau pilih mode{" "}
-                <strong>Ubah Kanvas (JSON)</strong> untuk langsung memperbarui tahap{" "}
-                {STEP_LABELS[step]}.
-              </p>
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-[#475569]">
-                  Contoh prompt cepat
-                </div>
-                {QUICK_PROMPTS[step].map((q) => (
+        {drawerTab === "settings" ? (
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {/* Security notice — keys stay strictly on server env vars */}
+            <div className="p-3 rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] flex items-start gap-2.5 text-[11px] text-[#0C4A6E] leading-relaxed">
+              <ShieldCheck className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
+              <div>
+                <strong>API key tersimpan aman di server.</strong> Di sini Anda bisa mengatur
+                routing provider, tautan endpoint eksternal, model, suara, dan parameter JSON
+                secara terpisah untuk <strong>AI Generate</strong> dan <strong>AI TTS</strong>.
+                Kunci rahasia diatur melalui <strong>Settings &gt; Secrets</strong> server.
+              </div>
+            </div>
+
+            {/* Section 1: AI Generate Default */}
+            <section className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
+                  <span>AI Generate Default (Chat, JSON &amp; Naskah)</span>
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#F1F5F9] rounded-lg">
+                {(
+                  [
+                    { id: "gemini", label: "Gemini" },
+                    { id: "openai", label: "OpenAI" },
+                    { id: "custom", label: "Custom URL" },
+                  ] as Array<{ id: AiGenerateProvider; label: string }>
+                ).map((p) => (
                   <button
-                    key={q}
+                    key={p.id}
                     type="button"
-                    onClick={() => sendPrompt(q, "chat")}
-                    className="w-full text-left p-2.5 rounded-lg border border-[#E2E8F0] hover:border-[#2563EB]/40 hover:bg-[#F8FAFC] text-xs text-[#334155] transition-colors"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        generate: { ...prev.generate, provider: p.id },
+                      }))
+                    }
+                    className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+                      settings.generate.provider === p.id
+                        ? "bg-white text-[#0F172A] shadow-xs"
+                        : "text-[#475569]"
+                    }`}
                   >
-                    {q}
+                    {p.label}
                   </button>
                 ))}
               </div>
-            </div>
-          )}
 
-          {messages.map((m) => (
-            <div
-              key={m.id}
-              className={`rounded-xl p-3 text-xs leading-relaxed ${
-                m.role === "user"
-                  ? "bg-[#EFF6FF] text-[#1E3A8A] ml-8"
-                  : m.role === "error"
-                  ? "bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C]"
-                  : "bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] mr-4"
-              }`}
-            >
-              <div className="whitespace-pre-wrap">{m.text}</div>
-              {m.role === "assistant" && m.model && (
-                <div className="mt-2 pt-1.5 border-t border-[#E2E8F0] flex items-center justify-between gap-2 text-[10px] text-[#64748B] font-mono">
-                  <span>
-                    {m.provider} · {m.model}
+              <div className="flex flex-wrap gap-1.5">
+                {settings.generate.provider === "gemini" && (
+                  <StatusDot ok={status?.geminiConfigured} label="GEMINI_API_KEY" />
+                )}
+                {settings.generate.provider === "openai" && (
+                  <StatusDot ok={status?.openaiConfigured} label="OPENAI_API_KEY" />
+                )}
+                {settings.generate.provider === "custom" && (
+                  <StatusDot ok={status?.customAiKeyConfigured} label="CUSTOM_AI_API_KEY" />
+                )}
+              </div>
+
+              {settings.generate.provider === "gemini" && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[#475569]">Model Gemini</span>
+                  <select
+                    value={settings.generate.geminiModel}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        generate: { ...prev.generate, geminiModel: e.target.value },
+                      }))
+                    }
+                    className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                  >
+                    {ALLOWED_GEMINI_TEXT_MODELS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {settings.generate.provider === "openai" && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[#475569]">
+                    Nama Model OpenAI-Compatible
                   </span>
-                  {m.structured && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const err = onApplyStructured(step, m.structured!);
-                        if (err) {
-                          setApplyError(err);
-                        } else {
-                          setApplyError(null);
-                          setAppliedId(m.id);
+                  <input
+                    type="text"
+                    value={settings.generate.openaiModel}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        generate: { ...prev.generate, openaiModel: e.target.value },
+                      }))
+                    }
+                    placeholder="gpt-4o-mini"
+                    className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                  />
+                </label>
+              )}
+
+              {settings.generate.provider === "custom" && (
+                <div className="space-y-2.5">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#475569]">
+                      Tautan Endpoint AI (https://...)
+                    </span>
+                    <input
+                      type="url"
+                      aria-label="URL Endpoint AI Generate Custom"
+                      value={settings.generate.custom.endpointUrl}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          generate: {
+                            ...prev.generate,
+                            custom: { ...prev.generate.custom, endpointUrl: e.target.value },
+                          },
+                        }))
+                      }
+                      placeholder="https://api.contoh.id/v1/chat/completions"
+                      className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-[#475569]">Model</span>
+                      <input
+                        type="text"
+                        value={settings.generate.custom.model}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            generate: {
+                              ...prev.generate,
+                              custom: { ...prev.generate.custom, model: e.target.value },
+                            },
+                          }))
                         }
-                      }}
-                      className="px-2 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-sans font-medium flex items-center gap-1"
-                    >
-                      {appliedId === m.id ? (
-                        <>
-                          <Check className="w-3 h-3" />
-                          <span>Diterapkan</span>
-                        </>
-                      ) : (
-                        <span>Terapkan ke Kanvas</span>
-                      )}
-                    </button>
-                  )}
+                        placeholder="llama-3.1-70b"
+                        className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-[#475569]">Skema Header</span>
+                      <select
+                        value={settings.generate.custom.headerType}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            generate: {
+                              ...prev.generate,
+                              custom: {
+                                ...prev.generate.custom,
+                                headerType: e.target.value as CustomAuthHeaderType,
+                              },
+                            },
+                          }))
+                        }
+                        className="w-full h-8 px-2 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                      >
+                        <option value="bearer">Authorization: Bearer</option>
+                        <option value="x-api-key">x-api-key</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#475569]">
+                      Parameter Tambahan (JSON)
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={settings.generate.custom.extraParamsJson}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          generate: {
+                            ...prev.generate,
+                            custom: { ...prev.generate.custom, extraParamsJson: e.target.value },
+                          },
+                        }))
+                      }
+                      placeholder='{"temperature": 0.4}'
+                      className="w-full p-2 text-[11px] rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono resize-none"
+                    />
+                  </label>
                 </div>
               )}
-              {m.role === "assistant" && m.structured && applyError && (
-                <p role="alert" className="mt-1.5 text-[11px] text-[#DC2626]">
-                  {applyError}
-                </p>
+            </section>
+
+            {/* Section 2: AI TTS (Terpisah dari AI Generate Default!) */}
+            <section className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5 text-[#059669]" />
+                  <span>AI TTS Suara Narasi (Terpisah)</span>
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#F1F5F9] rounded-lg">
+                {(
+                  [
+                    { id: "gemini", label: "Gemini TTS" },
+                    { id: "custom", label: "Custom TTS" },
+                    { id: "browser", label: "Chrome Gratis" },
+                  ] as Array<{ id: AiTtsProvider; label: string }>
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        tts: { ...prev.tts, provider: p.id },
+                      }))
+                    }
+                    className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+                      settings.tts.provider === p.id
+                        ? "bg-white text-[#0F172A] shadow-xs"
+                        : "text-[#475569]"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {settings.tts.provider === "gemini" && (
+                  <StatusDot ok={status?.geminiConfigured} label="GEMINI_API_KEY" />
+                )}
+                {settings.tts.provider === "custom" && (
+                  <StatusDot ok={status?.customTtsKeyConfigured} label="CUSTOM_TTS_API_KEY" />
+                )}
+                {settings.tts.provider === "browser" && (
+                  <span className="text-[11px] text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 rounded-md">
+                    Berjalan langsung di browser tanpa kunci server
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[#475569]">Bahasa Default</span>
+                  <input
+                    type="text"
+                    value={settings.tts.language}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        tts: { ...prev.tts, language: e.target.value },
+                      }))
+                    }
+                    placeholder="id-ID"
+                    className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                  />
+                </label>
+
+                {settings.tts.provider === "gemini" && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#475569]">Suara Gemini</span>
+                    <select
+                      value={settings.tts.geminiVoice}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          tts: { ...prev.tts, geminiVoice: e.target.value },
+                        }))
+                      }
+                      className="w-full h-8 px-2 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                    >
+                      {ALLOWED_GEMINI_VOICES.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {settings.tts.provider === "custom" && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#475569]">Nama Suara</span>
+                    <input
+                      type="text"
+                      value={settings.tts.custom.voice}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          tts: {
+                            ...prev.tts,
+                            custom: { ...prev.tts.custom, voice: e.target.value },
+                          },
+                        }))
+                      }
+                      placeholder="id_female_1"
+                      className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {settings.tts.provider === "custom" && (
+                <div className="space-y-2.5">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#475569]">
+                      Tautan Endpoint TTS Custom (https://...)
+                    </span>
+                    <input
+                      type="url"
+                      aria-label="URL Endpoint AI TTS Custom"
+                      value={settings.tts.custom.endpointUrl}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          tts: {
+                            ...prev.tts,
+                            custom: { ...prev.tts.custom, endpointUrl: e.target.value },
+                          },
+                        }))
+                      }
+                      placeholder="https://tts.contoh.id/v1/audio/speech"
+                      className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-[#475569]">Model TTS</span>
+                      <input
+                        type="text"
+                        value={settings.tts.custom.model}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            tts: {
+                              ...prev.tts,
+                              custom: { ...prev.tts.custom, model: e.target.value },
+                            },
+                          }))
+                        }
+                        placeholder="tts-1"
+                        className="w-full h-8 px-2.5 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-[#475569]">Skema Header</span>
+                      <select
+                        value={settings.tts.custom.headerType}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            tts: {
+                              ...prev.tts,
+                              custom: {
+                                ...prev.tts.custom,
+                                headerType: e.target.value as CustomAuthHeaderType,
+                              },
+                            },
+                          }))
+                        }
+                        className="w-full h-8 px-2 text-xs rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono"
+                      >
+                        <option value="bearer">Authorization: Bearer</option>
+                        <option value="x-api-key">x-api-key</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[#475569]">
+                      Parameter Tambahan TTS (JSON)
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={settings.tts.custom.extraParamsJson}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          tts: {
+                            ...prev.tts,
+                            custom: { ...prev.tts.custom, extraParamsJson: e.target.value },
+                          },
+                        }))
+                      }
+                      placeholder='{"speed": 1.0, "format": "mp3"}'
+                      className="w-full p-2 text-[11px] rounded-md border border-[#E2E8F0] bg-[#F8FAFC] font-mono resize-none"
+                    />
+                  </label>
+                </div>
               )}
-            </div>
-          ))}
+            </section>
 
-          {loading && (
-            <div className="flex items-center gap-2 text-xs text-[#64748B] p-2">
-              <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
-              <span>Memproses konteks {STEP_LABELS[step]}...</span>
-            </div>
-          )}
-        </div>
+            {settingsMessage && (
+              <div
+                role="alert"
+                className={`p-2.5 rounded-lg text-xs border ${
+                  settingsMessage.kind === "ok"
+                    ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]"
+                    : "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
+                }`}
+              >
+                {settingsMessage.text}
+              </div>
+            )}
 
-        {/* Input */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            sendPrompt();
-          }}
-          className="p-3.5 border-t border-[#E2E8F0] bg-white space-y-2"
-        >
-          <textarea
-            rows={2}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={`Tulis instruksi untuk ${STEP_LABELS[step]}...`}
-            aria-label="Instruksi untuk Asisten AI"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                sendPrompt();
-              }
-            }}
-            className="w-full p-2.5 text-xs rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white resize-none"
-          />
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] text-[#64748B]">
-              Tekan Enter untuk kirim
-            </span>
             <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+              type="button"
+              onClick={saveSettings}
+              disabled={savingSettings}
+              className="w-full h-9 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-medium flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>Kirim</span>
+              {savingSettings ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              <span>Simpan &amp; Terapkan ke Server</span>
             </button>
           </div>
-        </form>
+        ) : (
+          <>
+            {/* Active Provider Strip */}
+            <div className="px-4 py-2.5 bg-white border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+              <div className="text-[11px] text-[#475569] truncate">
+                Generate:{" "}
+                <strong className="font-mono text-[#0F172A]">
+                  {activeGenProvider}
+                  {activeGenModel ? ` · ${activeGenModel}` : ""}
+                </strong>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Mode output AI"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value as "chat" | "apply")}
+                  className="h-7 px-2 text-[11px] rounded-md border border-[#E2E8F0] bg-[#F8FAFC]"
+                >
+                  <option value="chat">Saran &amp; Diskusi</option>
+                  <option value="apply">Ubah Kanvas (JSON)</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab("settings")}
+                  className="h-7 px-2 rounded-md border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[11px] text-[#334155]"
+                >
+                  Atur
+                </button>
+              </div>
+            </div>
+
+            {/* Messages */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {messages.length === 0 && (
+                <div className="space-y-3">
+                  <p className="text-xs text-[#64748B] leading-relaxed">
+                    Tanyakan saran arsitektur atau pilih mode{" "}
+                    <strong>Ubah Kanvas (JSON)</strong> untuk langsung memperbarui tahap{" "}
+                    {STEP_LABELS[step]}.
+                  </p>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[#475569]">
+                      Contoh prompt cepat
+                    </div>
+                    {QUICK_PROMPTS[step].map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => sendPrompt(q, "chat")}
+                        className="w-full text-left p-2.5 rounded-lg border border-[#E2E8F0] hover:border-[#2563EB]/40 hover:bg-[#F8FAFC] text-xs text-[#334155] transition-colors"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`rounded-xl p-3 text-xs leading-relaxed ${
+                    m.role === "user"
+                      ? "bg-[#EFF6FF] text-[#1E3A8A] ml-8"
+                      : m.role === "error"
+                      ? "bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C]"
+                      : "bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] mr-4"
+                  }`}
+                >
+                  <div className="whitespace-pre-wrap">{m.text}</div>
+                  {m.role === "assistant" && m.model && (
+                    <div className="mt-2 pt-1.5 border-t border-[#E2E8F0] flex items-center justify-between gap-2 text-[10px] text-[#64748B] font-mono">
+                      <span>
+                        {m.provider} · {m.model}
+                      </span>
+                      {m.structured && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const err = onApplyStructured(step, m.structured!);
+                            if (err) {
+                              setApplyError(err);
+                            } else {
+                              setApplyError(null);
+                              setAppliedId(m.id);
+                            }
+                          }}
+                          className="px-2 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-sans font-medium flex items-center gap-1"
+                        >
+                          {appliedId === m.id ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>Diterapkan</span>
+                            </>
+                          ) : (
+                            <span>Terapkan ke Kanvas</span>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {m.role === "assistant" && m.structured && applyError && (
+                    <p role="alert" className="mt-1.5 text-[11px] text-[#DC2626]">
+                      {applyError}
+                    </p>
+                  )}
+                </div>
+              ))}
+
+              {loading && (
+                <div className="flex items-center gap-2 text-xs text-[#64748B] p-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
+                  <span>Memproses konteks {STEP_LABELS[step]}...</span>
+                </div>
+              )}
+            </div>
+
+            {/* Input */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendPrompt();
+              }}
+              className="p-3.5 border-t border-[#E2E8F0] bg-white space-y-2"
+            >
+              <textarea
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={`Tulis instruksi untuk ${STEP_LABELS[step]}...`}
+                aria-label="Instruksi untuk Asisten AI"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    sendPrompt();
+                  }
+                }}
+                className="w-full p-2.5 text-xs rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white resize-none"
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[#64748B]">
+                  Tekan Enter untuk kirim
+                </span>
+                <button
+                  type="submit"
+                  disabled={loading || !input.trim()}
+                  className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Kirim</span>
+                </button>
+              </div>
+            </form>
+          </>
+        )}
       </div>
     </div>
   );
