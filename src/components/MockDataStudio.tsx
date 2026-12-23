@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useI18n } from "../lib/i18nContext";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -137,9 +138,11 @@ export function MockDataStudio({
   onOpenAi,
   tourDirective,
 }: MockDataStudioProps) {
+  const { t } = useI18n();
   const tableNames = schema.tables.map((t) => t.name);
   const [activeTable, setActiveTable] = useState<string>(tableNames[0] || "");
   const [tab, setTab] = useState<FormatTab>("table");
+  const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<"sql" | "nosql" | "json" | "csv">(
     engine === "nosql" ? "nosql" : "sql"
   );
@@ -463,15 +466,25 @@ export function MockDataStudio({
   return (
     <div className="flex h-full min-h-0 flex-col lg:flex-row bg-[#F7F8FA]">
       {/* Left Sidebar: Tables/Collections & Generator Settings */}
-      <aside className="w-full lg:w-[238px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex flex-col">
-        <div className="p-3.5 border-b border-[#E2E8F0] space-y-2.5">
-          <div>
-            <h2 className="text-sm font-semibold text-[#0F172A]">
-              {engine === "nosql" ? "Koleksi NoSQL" : "Tabel Mockup"}
-            </h2>
-            <p className="text-[11px] text-[#64748B] mt-0.5">
-              Kelola baris, query {engine === "nosql" ? "Mongo" : "SQL"}, dan objek DB.
-            </p>
+      <aside className="w-full lg:w-[238px] 2xl:w-[264px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex flex-col">
+        <div className="px-3.5 py-2.5 lg:p-3.5 border-b border-[#E2E8F0] space-y-2 lg:space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">
+                {engine === "nosql" ? t.studio.mockCollectionsTitle : t.studio.mockTablesTitle}
+              </h2>
+              <p className="text-[11px] text-[#64748B] mt-0.5 hidden lg:block">
+                {engine === "nosql" ? "Mongo" : "SQL"} CRUD &amp; DB objects.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileOptionsOpen((v) => !v)}
+              aria-expanded={mobileOptionsOpen}
+              className="lg:hidden h-7 px-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-medium text-[#475569] whitespace-nowrap shrink-0"
+            >
+              {mobileOptionsOpen ? t.studio.mockCloseOptionsBtn : t.studio.mockOptionsBtn}
+            </button>
           </div>
           {onChangeEngine && (
             <div
@@ -543,7 +556,11 @@ export function MockDataStudio({
           )}
         </div>
 
-        <div className="mt-auto p-3.5 border-t border-[#E2E8F0] grid grid-cols-2 lg:grid-cols-1 gap-2.5">
+        <div
+          className={`${
+            mobileOptionsOpen ? "grid" : "hidden"
+          } lg:grid mt-auto p-3.5 border-t border-[#E2E8F0] grid-cols-2 lg:grid-cols-1 gap-2.5`}
+        >
           <div>
             <label
               htmlFor="mock-row-count"
@@ -620,7 +637,7 @@ export function MockDataStudio({
               }`}
             >
               <Table2 className="w-3 h-3" />
-              <span>Tabel Data</span>
+              <span>{t.studio.mockDataTab}</span>
             </button>
             <button
               type="button"

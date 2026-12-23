@@ -11,6 +11,10 @@ import {
   validateExternalEndpointUrl,
   type ServerAiSettings,
 } from "./src/lib/aiSettingsUtils.ts";
+import {
+  getAiLanguageInstruction,
+  normalizeAppLanguage,
+} from "./src/lib/i18n.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -560,21 +564,41 @@ async function startServer() {
         typeof body.model === "string" && body.model.trim()
           ? body.model.slice(0, 120)
           : serverAiSettings.generate.geminiModel;
+      const lang = normalizeAppLanguage(body.lang);
       const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 4000) : "";
       const context = typeof body.context === "string" ? body.context.slice(0, 12000) : "";
 
       if (!prompt) {
-        return res.status(400).json({ error: "Instruksi prompt tidak boleh kosong." });
+        return res.status(400).json({
+          error:
+            lang === "en"
+              ? "Prompt instruction cannot be empty."
+              : "Instruksi prompt tidak boleh kosong.",
+        });
       }
       if (!(step in STEP_SYSTEM_INSTRUCTIONS)) {
-        return res.status(400).json({ error: "Tahap tidak valid." });
+        return res.status(400).json({
+          error: lang === "en" ? "Invalid stage." : "Tahap tidak valid.",
+        });
       }
 
-      const systemInstruction = `${STEP_SYSTEM_INSTRUCTIONS[step]}\n\nMode saat ini: ${
-        mode === "apply" ? "apply (kembalikan JSON valid sesuai skema)" : "chat (penjelasan & saran ringkas)"
-      }.`;
+      const modeDesc =
+        lang === "en"
+          ? mode === "apply"
+            ? "apply (return valid JSON matching the schema)"
+            : "chat (concise advice & clear explanation)"
+          : mode === "apply"
+          ? "apply (kembalikan JSON valid sesuai skema)"
+          : "chat (penjelasan & saran ringkas)";
 
-      const input = `Konteks proyek saat ini:\n${context}\n\nPermintaan pengguna:\n${prompt}`;
+      const systemInstruction = `${STEP_SYSTEM_INSTRUCTIONS[step]}\n\n${getAiLanguageInstruction(
+        lang
+      )}\n\nMode: ${modeDesc}.`;
+
+      const input =
+        lang === "en"
+          ? `Current project context:\n${context}\n\nUser request:\n${prompt}`
+          : `Konteks proyek saat ini:\n${context}\n\nPermintaan pengguna:\n${prompt}`;
       const result =
         requestedProvider === "custom"
           ? await callCustomGenerateEndpoint({
@@ -636,10 +660,16 @@ async function startServer() {
         });
       }
       const body = req.body ?? {};
-      const projectName = String(body.projectName || "Sistem Bisnis").slice(0, 120);
+      const lang = normalizeAppLanguage(body.lang);
+      const projectName = String(body.projectName || (lang === "en" ? "Business System" : "Sistem Bisnis")).slice(0, 120);
       const steps = Array.isArray(body.steps) ? body.steps.slice(0, 30) : [];
       if (steps.length === 0) {
-        return res.status(400).json({ error: "Daftar langkah tour tidak boleh kosong." });
+        return res.status(400).json({
+          error:
+            lang === "en"
+              ? "Tour step list cannot be empty."
+              : "Daftar langkah tour tidak boleh kosong.",
+        });
       }
 
       const compactSteps = steps.map((s: Record<string, unknown>, i: number) => ({
@@ -654,20 +684,30 @@ async function startServer() {
         db: s.dbOperation
           ? `${s.dbOperation} ${s.targetTable || ""}`
           : s.dbTable
-          ? `Tabel ${s.dbTable}`
+          ? `${lang === "en" ? "Table" : "Tabel"} ${s.dbTable}`
           : "",
         query: String(s.demoQuerySql || s.demoQueryNosql || ""),
         sla: String(s.slaDuration || ""),
         api: String(s.apiEndpoint || ""),
       }));
 
+      const tourSysInstruction =
+        lang === "en"
+          ? "You are an executive business-system architecture narrator speaking fluent English. Write smooth, concise, engaging storytelling (1-2 sentences per step, natural for Text-to-Speech) walking end-to-end across BPMN, DBML, Mock Data, Visual App, and Project Blueprint. Return pure JSON matching the schema."
+          : "Anda adalah narator presentasi arsitektur sistem bisnis berbahasa Indonesia. Tulis naskah cerita mengalir, ringkas, jelas (1-2 kalimat per langkah, natural untuk dibacakan dengan Text-to-Speech) dari hulu ke hilir melintasi BPMN, DBML, Mock Data, Visual App, dan Proyek. Kembalikan JSON murni sesuai skema.";
+      const tourInput =
+        lang === "en"
+          ? `Project: ${projectName}\nTurn these tour steps into an engaging English presentation script with pauseMs between 1800 and 4500:\n${JSON.stringify(
+              compactSteps
+            )}`
+          : `Proyek: ${projectName}\nUbah urutan langkah tour berikut menjadi naskah cerita presentasi berbahasa Indonesia yang menarik dan enak didengar, dengan jeda (pauseMs antara 1800 sampai 4500):\n${JSON.stringify(
+              compactSteps
+            )}`;
+
       const interaction = await ai.interactions.create({
         model: "gemini-helium",
-        system_instruction:
-          "Anda adalah narator presentasi arsitektur sistem bisnis berbahasa Indonesia. Tulis naskah cerita mengalir, ringkas, jelas (1-2 kalimat per langkah, natural untuk dibacakan dengan Text-to-Speech) dari hulu ke hilir melintasi BPMN, DBML, Mock Data, Visual App, dan Proyek. Kembalikan JSON murni sesuai skema.",
-        input: `Proyek: ${projectName}\nUbah urutan langkah tour berikut menjadi naskah cerita presentasi berbahasa Indonesia yang menarik dan enak didengar, dengan jeda (pauseMs antara 1800 sampai 4500):\n${JSON.stringify(
-          compactSteps
-        )}`,
+        system_instruction: tourSysInstruction,
+        input: tourInput,
         store: false,
         response_format: {
           type: "text",

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useI18n } from "../lib/i18nContext";
 import {
   ArrowRight,
   BookOpen,
@@ -89,10 +90,12 @@ export function VisualAppStudio({
   tourPageId,
   tourDirective,
 }: VisualAppStudioProps) {
+  const { t } = useI18n();
   const [activePageId, setActivePageId] = useState<string>(pages[0]?.id ?? "");
   const [routeSearch, setRouteSearch] = useState("");
   const [device, setDevice] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [viewMode, setViewMode] = useState<VisualAppViewMode>("foundation");
+  const [mobilePane, setMobilePane] = useState<"routes" | "editor">("editor");
   const [codeLangTab, setCodeLangTab] = useState<"html" | "css" | "page" | "json">("html");
   const [tourBanner, setTourBanner] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
@@ -374,11 +377,49 @@ export function VisualAppStudio({
 
   return (
     <div className="flex h-full min-h-0 flex-col lg:flex-row bg-[#F7F8FA]">
+      {/* Mobile Pane Switcher — full-height focused pane on phones/tablets */}
+      <div
+        role="tablist"
+        aria-label="Panel Visual App Mobile"
+        className="lg:hidden h-10 shrink-0 px-2 border-b border-[#E2E8F0] bg-white grid grid-cols-2 items-center gap-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === "routes"}
+          onClick={() => setMobilePane("routes")}
+          className={`h-7 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            mobilePane === "routes"
+              ? "bg-[#EFF6FF] text-[#1D4ED8] font-semibold"
+              : "text-[#64748B] hover:text-[#0F172A]"
+          }`}
+        >
+          Route ({pages.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === "editor"}
+          onClick={() => setMobilePane("editor")}
+          className={`h-7 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            mobilePane === "editor"
+              ? "bg-[#EFF6FF] text-[#1D4ED8] font-semibold"
+              : "text-[#64748B] hover:text-[#0F172A]"
+          }`}
+        >
+          Editor Visual
+        </button>
+      </div>
+
       {/* Left: Single Clean Route Halaman Directory (no duplicate components/layers) */}
-      <aside className="w-full lg:w-[236px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex flex-col max-h-[200px] lg:max-h-none">
+      <aside
+        className={`${
+          mobilePane === "routes" ? "flex flex-1 min-h-0" : "hidden"
+        } lg:flex lg:flex-none w-full lg:w-[232px] xl:w-[244px] 2xl:w-[272px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex-col`}
+      >
         <div className="p-3 border-b border-[#E2E8F0] space-y-2">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold text-[#0F172A]">Route Halaman</h2>
+            <h2 className="text-xs font-semibold text-[#0F172A]">{t.studio.uiRoutesTitle}</h2>
             <span className="text-[11px] font-mono text-[#64748B] tabular-nums">
               {pages.length}
             </span>
@@ -456,6 +497,7 @@ export function VisualAppStudio({
                       onClick={() => {
                         setActivePageId(p.id);
                         setJsonError(null);
+                        setMobilePane("editor");
                       }}
                       className="min-w-0 flex-1 text-left"
                     >
@@ -533,7 +575,11 @@ export function VisualAppStudio({
       </aside>
 
       {/* Main Workspace: Single Clean Bar + 3 Focused Modes */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div
+        className={`${
+          mobilePane === "editor" ? "flex" : "hidden"
+        } lg:flex flex-1 min-w-0 min-h-0 flex-col`}
+      >
         <div className="h-11 px-3 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-2 overflow-x-auto">
           <div className="flex items-center gap-2 shrink-0">
             {/* Exactly 3 streamlined tabs: Komponen & Docs | GrapesJS | Monaco Editor */}
@@ -554,7 +600,7 @@ export function VisualAppStudio({
                 }`}
               >
                 <BookOpen className="w-3 h-3" />
-                <span>Komponen &amp; Docs</span>
+                <span>{t.studio.uiComponentsTab}</span>
               </button>
               <button
                 type="button"
@@ -568,7 +614,7 @@ export function VisualAppStudio({
                 }`}
               >
                 <LayoutGrid className="w-3 h-3" />
-                <span>GrapesJS</span>
+                <span>{t.studio.uiGrapesTab}</span>
               </button>
               <button
                 type="button"
@@ -582,7 +628,7 @@ export function VisualAppStudio({
                 }`}
               >
                 <Code2 className="w-3 h-3" />
-                <span>Monaco Editor</span>
+                <span>{t.studio.uiMonacoTab}</span>
               </button>
             </div>
 
@@ -649,14 +695,14 @@ export function VisualAppStudio({
               className="h-7 px-2.5 rounded-md border border-[#E2E8F0] hover:bg-[#F1F5F9] text-xs font-medium text-[#0F172A] flex items-center gap-1 whitespace-nowrap"
             >
               <Play className="w-3 h-3" />
-              <span>Preview Live</span>
+              <span>{t.studio.uiPreviewBtn}</span>
             </button>
             <button
               type="button"
               onClick={onNextToProject}
               className="h-7 px-3 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1 whitespace-nowrap"
             >
-              <span>Proyek</span>
+              <span>{t.studio.uiNextProject}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

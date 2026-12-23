@@ -1128,12 +1128,22 @@ test("adaptMarkupForCssFramework is idempotent and Frontend x CSS combos produce
 
 import {
   applyRecommendedProjectConfig,
+  buildFolderPreviewTree,
+  computeBlueprintTraceability,
   getPlatformRecommendations,
+  getSecurityOptionsForPlatform,
+  getTestingOptionsForPlatform,
+  resolvePlatformScopeConfig,
   resolvePlatformTargets,
+  updatePlatformScopeConfig,
 } from "./platformArchitecture";
 import {
   AI_SKILLS_CATALOG,
+  generateArchitectureSpecMarkdown,
   getRecommendedSkillIds,
+  getSkillById,
+  getSkillFilePath,
+  getSkillsForPlatform,
   resolveSelectedSkillIds,
 } from "./blueprintSkills";
 
@@ -1173,6 +1183,7 @@ test("platformArchitecture resolves multi-platform targets, ripples recommendati
       ...erp.projectConfig,
       platformTargets: ["web", "desktop"],
       platformStacks: { web: "nextjs-fullstack", desktop: "electron" },
+      platformConfigs: undefined,
     },
     { ...DEFAULT_UI_STYLE_CONFIG, frontendFramework: "react-vite" },
     "sql"
@@ -1188,6 +1199,7 @@ test("platformArchitecture resolves multi-platform targets, ripples recommendati
         ...erp.projectConfig,
         platformTargets: ["web", "mobile", "desktop"],
         platformStacks: { web: "react-express", mobile: "flutter", desktop: "tauri" },
+        platformConfigs: undefined,
       },
     },
     schema
@@ -1265,8 +1277,171 @@ test("blueprintSkills exports curated professional AI skills, AGENTS.md, manifes
   assert.ok(secSkill.includes("Keychain/Keystore") && secSkill.includes("allowlist perintah IPC"));
   assert.ok(secSkill.includes("parameterized statement"));
 
-  // Tour reflects multi-platform & skill count
+  // Tour reflects multi-platform, per-platform live scope tabs & skill count
   const projTour = buildStageTourSteps("project", subsetProj, schema);
   assert.ok(projTour[0].title.includes("WEB + MOBILE + DESKTOP"));
-  assert.ok(projTour[2].title.includes("2 Skill AI"));
+  assert.equal(projTour[1].projectPlatformTab, "web");
+  assert.equal(projTour[2].projectPlatformTab, "mobile");
+  assert.equal(projTour[3].projectPlatformTab, "desktop");
+  assert.equal(projTour[projTour.length - 1].projectPlatformTab, "release");
+  assert.ok(projTour[projTour.length - 1].title.includes("2 Skill AI"));
+});
+
+test("per-platform PlatformScopeConfig isolation, tech-specific previews, specialized AI skill paths, traceability audit, and Spec .md", () => {
+  const erp = createEnterpriseProject();
+  const schema = parseDbml(erp.dbml);
+
+  // Independent update to mobile does not overwrite web or desktop
+  const updated = updatePlatformScopeConfig(
+    erp.projectConfig,
+    "mobile",
+    {
+      stack: "flutter",
+      folderPattern: "clean-architecture",
+      coverageTarget: 95,
+      aiSkills: ["clean-code-standards", "mobile-masvs-hardening", "flutter-riverpod-arch"],
+    },
+    erp.uiStyleConfig,
+    "sql"
+  );
+  const webScope = resolvePlatformScopeConfig(updated, "web", erp.uiStyleConfig, "sql");
+  const mobileScope = resolvePlatformScopeConfig(updated, "mobile", erp.uiStyleConfig, "sql");
+  const desktopScope = resolvePlatformScopeConfig(updated, "desktop", erp.uiStyleConfig, "sql");
+
+  assert.equal(webScope.stack, "react-express");
+  assert.equal(webScope.coverageTarget, 85);
+  assert.equal(mobileScope.stack, "flutter");
+  assert.equal(mobileScope.folderPattern, "clean-architecture");
+  assert.equal(mobileScope.coverageTarget, 95);
+  assert.equal(desktopScope.stack, "tauri");
+  assert.equal(desktopScope.coverageTarget, 90);
+
+  // Tech-specific testing & security labels adapt per exact stack
+  const flutterTests = getTestingOptionsForPlatform("mobile", "flutter");
+  assert.ok(flutterTests.some((t) => t.label.includes("flutter_test")));
+  const expoTests = getTestingOptionsForPlatform("mobile", "react-native-expo");
+  assert.ok(expoTests.some((t) => t.label.includes("Maestro/Detox")));
+  const tauriTests = getTestingOptionsForPlatform("desktop", "tauri");
+  assert.ok(tauriTests.some((t) => t.label.includes("Rust Command")));
+  const electronSec = getSecurityOptionsForPlatform("desktop", "electron");
+  assert.ok(electronSec.some((s) => s.label.includes("ContextIsolation")));
+  const flutterSec = getSecurityOptionsForPlatform("mobile", "flutter");
+  assert.ok(flutterSec.some((s) => s.label.includes("flutter_secure_storage")));
+
+  // Folder preview trees reflect real framework conventions
+  const flutterTree = buildFolderPreviewTree("mobile", "flutter", "clean-architecture", "orders");
+  assert.ok(flutterTree.some((l) => l.includes("domain/entities/orders.dart")));
+  const tauriTree = buildFolderPreviewTree("desktop", "tauri", "clean-architecture", "orders");
+  assert.ok(tauriTree.some((l) => l.includes("src-tauri/src/commands/orders_cmd.rs")));
+
+  // Specialized AI skill paths & catalog filtering
+  const flutterSkill = getSkillById("flutter-riverpod-arch")!;
+  assert.equal(getSkillFilePath(flutterSkill), ".ai/skills/mobile/flutter-riverpod-arch/SKILL.md");
+  const coreSkill = getSkillById("security-owasp-appsec")!;
+  assert.equal(getSkillFilePath(coreSkill), ".ai/skills/security-owasp-appsec/SKILL.md");
+  const mobileSkillsForFlutter = getSkillsForPlatform("mobile", "flutter").map((s) => s.id);
+  assert.ok(mobileSkillsForFlutter.includes("flutter-riverpod-arch"));
+  assert.ok(!mobileSkillsForFlutter.includes("expo-native-bridge"));
+  assert.ok(!mobileSkillsForFlutter.includes("tauri-rust-capabilities"));
+
+  // Scaffold emits scoped skill files, platformConfigs manifest, AGENTS.md matrix, and ARCHITECTURE_SPEC.md
+  const scopedProj = { ...erp, projectConfig: updated };
+  const files = generateProjectScaffold(scopedProj, schema);
+  const paths = new Set(files.map((f) => f.path));
+  assert.ok(paths.has(".ai/skills/mobile/flutter-riverpod-arch/SKILL.md"));
+  assert.ok(paths.has(".ai/skills/desktop/tauri-rust-capabilities/SKILL.md"));
+  assert.ok(paths.has("docs/ARCHITECTURE_SPEC.md"));
+
+  const manifest = JSON.parse(files.find((f) => f.path === ".ai/blueprint-manifest.json")!.content);
+  assert.equal(manifest.platformConfigs.mobile.stack, "flutter");
+  assert.equal(manifest.platformConfigs.mobile.coverageTarget, 95);
+  assert.equal(manifest.platformConfigs.desktop.stack, "tauri");
+
+  const mobileArchDoc = files.find((f) => f.path === "docs/platforms/MOBILE_ARCHITECTURE.md")!.content;
+  assert.ok(mobileArchDoc.includes("domain/entities/") && mobileArchDoc.includes("95%"));
+
+  // Real deterministic traceability audit passes on enterprise seed and catches missing UI binding
+  const goodTrace = computeBlueprintTraceability(scopedProj, schema);
+  assert.ok(goodTrace.totalChecks >= 7);
+  assert.equal(goodTrace.warnChecks, 0, JSON.stringify(goodTrace.checks.filter((c) => c.status === "warn")));
+
+  const brokenProj = {
+    ...scopedProj,
+    uiPages: [
+      ...scopedProj.uiPages,
+      {
+        id: "p_bad",
+        name: "Broken",
+        route: "/broken",
+        components: [{ id: "c1", type: "table" as const, title: "X", tableBinding: "tabel_fiktif", width: "full" as const, visible: true }],
+      },
+    ],
+  };
+  const warnTrace = computeBlueprintTraceability(brokenProj, schema);
+  assert.ok(warnTrace.warnChecks >= 1);
+  assert.ok(warnTrace.checks.some((c) => c.id === "ui-bindings" && c.status === "warn"));
+
+  // Spec .md generator includes per-platform scopes and traceability audit table
+  const specMd = generateArchitectureSpecMarkdown(scopedProj, schema);
+  assert.ok(specMd.includes("Platform: MOBILE") && specMd.includes("Flutter 3"));
+  assert.ok(specMd.includes("Audit Keterlacakan End-to-End"));
+});
+
+import {
+  getAiLanguageInstruction,
+  getTtsLanguageTag,
+  MESSAGES,
+  normalizeAppLanguage,
+} from "./i18n";
+
+test("i18n helpers and bilingual id/en dictionaries stay in full parity", () => {
+  assert.equal(normalizeAppLanguage("en"), "en");
+  assert.equal(normalizeAppLanguage("en-US"), "en");
+  assert.equal(normalizeAppLanguage("EN_gb"), "en");
+  assert.equal(normalizeAppLanguage("id"), "id");
+  assert.equal(normalizeAppLanguage("id-ID"), "id");
+  assert.equal(normalizeAppLanguage(undefined), "id");
+  assert.equal(normalizeAppLanguage("fr"), "id");
+
+  assert.equal(getTtsLanguageTag("en"), "en-US");
+  assert.equal(getTtsLanguageTag("id"), "id-ID");
+
+  assert.match(getAiLanguageInstruction("en"), /English/i);
+  assert.match(getAiLanguageInstruction("id"), /Bahasa Indonesia/i);
+
+  const collectLeaves = (obj: unknown, prefix = ""): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const [k, v] of Object.entries(obj)) {
+        const key = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          Object.assign(out, collectLeaves(v, key));
+        } else {
+          out[key] = v;
+        }
+      }
+    }
+    return out;
+  };
+
+  const idLeaves = collectLeaves(MESSAGES.id);
+  const enLeaves = collectLeaves(MESSAGES.en);
+
+  assert.deepEqual(
+    Object.keys(idLeaves).sort(),
+    Object.keys(enLeaves).sort(),
+    "MESSAGES.id and MESSAGES.en must have identical key paths"
+  );
+
+  for (const [key, val] of Object.entries(idLeaves)) {
+    if (Array.isArray(val)) {
+      assert.ok(val.length > 0, `MESSAGES.id.${key} must be non-empty array`);
+      const enVal = enLeaves[key] as unknown[];
+      assert.equal(val.length, enVal.length, `Array length mismatch at ${key}`);
+    } else {
+      assert.equal(typeof val, "string", `MESSAGES.id.${key} must be string`);
+      assert.ok((val as string).trim().length > 0, `MESSAGES.id.${key} must be non-empty`);
+      assert.ok((enLeaves[key] as string).trim().length > 0, `MESSAGES.en.${key} must be non-empty`);
+    }
+  }
 });

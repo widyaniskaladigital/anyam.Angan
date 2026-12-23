@@ -33,9 +33,13 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
     font-family: var(--font-sans);
     background-color: var(--color-canvas);
     color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   h1,
@@ -48,6 +52,14 @@
   button,
   [role="button"] {
     cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  /* Smooth scroll containment inside IDE-like panes */
+  .overflow-y-auto,
+  .overflow-x-auto {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   button:focus-visible,

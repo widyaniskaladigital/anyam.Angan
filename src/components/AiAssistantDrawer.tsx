@@ -20,6 +20,7 @@ import {
   type CustomAuthHeaderType,
   type ServerAiSettings,
 } from "../lib/aiSettingsUtils";
+import { useI18n } from "../lib/i18nContext";
 
 interface AiMessage {
   id: string;
@@ -102,6 +103,7 @@ export function AiAssistantDrawer({
   onApplyStructured,
   onSettingsUpdated,
 }: AiAssistantDrawerProps) {
+  const { lang, t } = useI18n();
   const [drawerTab, setDrawerTab] = useState<"chat" | "settings">(initialTab);
   const [settings, setSettings] = useState<ServerAiSettings>(DEFAULT_AI_SETTINGS);
   const [mode, setMode] = useState<"chat" | "apply">("chat");
@@ -179,7 +181,7 @@ export function AiAssistantDrawer({
       if (!res.ok) {
         setSettingsMessage({
           kind: "error",
-          text: data.error || "Pengaturan provider tidak valid.",
+          text: data.error || t.aiDrawer.saveSettingsInvalid,
         });
       } else {
         setStatus(data);
@@ -189,13 +191,13 @@ export function AiAssistantDrawer({
         }
         setSettingsMessage({
           kind: "ok",
-          text: "Pengaturan AI Generate & AI TTS diterapkan di server.",
+          text: t.aiDrawer.saveSettingsOk,
         });
       }
     } catch {
       setSettingsMessage({
         kind: "error",
-        text: "Gagal menyimpan pengaturan ke server.",
+        text: t.aiDrawer.saveSettingsError,
       });
     } finally {
       setSavingSettings(false);
@@ -227,6 +229,7 @@ export function AiAssistantDrawer({
           model: activeGenModel,
           step,
           mode: activeMode,
+          lang,
           prompt: text,
           context: projectContext,
         }),
@@ -238,7 +241,7 @@ export function AiAssistantDrawer({
           {
             id: `e_${Date.now()}`,
             role: "error",
-            text: data.error || "Gagal memproses permintaan AI.",
+            text: data.error || t.aiDrawer.genericError,
           },
         ]);
       } else {
@@ -247,7 +250,7 @@ export function AiAssistantDrawer({
           {
             id: `a_${Date.now()}`,
             role: "assistant",
-            text: data.text || "Selesai.",
+            text: data.text || (lang === "en" ? "Done." : "Selesai."),
             mode: data.mode,
             structured: data.structured ?? null,
             provider: data.provider,
@@ -261,7 +264,7 @@ export function AiAssistantDrawer({
         {
           id: `e_${Date.now()}`,
           role: "error",
-          text: "Tidak dapat terhubung ke server AI. Pastikan server berjalan.",
+          text: t.aiDrawer.serverConnError,
         },
       ]);
     } finally {
@@ -278,7 +281,7 @@ export function AiAssistantDrawer({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[460px] h-full bg-white border-l border-[#E2E8F0] shadow-2xl flex flex-col"
+        className="w-full sm:max-w-[460px] 2xl:max-w-[520px] h-full bg-white border-l border-[#E2E8F0] shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -286,10 +289,10 @@ export function AiAssistantDrawer({
           <div>
             <h2 className="text-sm font-semibold text-[#0F172A] flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-[#2563EB]" />
-              <span>Asisten AI &amp; Provider</span>
+              <span>{t.aiDrawer.title}</span>
             </h2>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Konteks aktif: {STEP_LABELS[step]}
+              {t.aiDrawer.activeContext}: {t.aiDrawer.stepLabels[step]}
             </p>
           </div>
           <div className="flex items-center gap-1">
@@ -303,12 +306,12 @@ export function AiAssistantDrawer({
                 }}
                 className="px-2 h-8 rounded-md text-xs text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEF2F2]"
               >
-                Bersihkan
+                {t.aiDrawer.clear}
               </button>
             )}
             <button
               type="button"
-              aria-label="Tutup Asisten AI"
+              aria-label={t.aiDrawer.closeAria}
               onClick={onClose}
               className="w-8 h-8 rounded-md hover:bg-[#F1F5F9] flex items-center justify-center text-[#475569]"
             >
@@ -318,31 +321,31 @@ export function AiAssistantDrawer({
         </div>
 
         {/* Drawer Tabs: Chat vs Separate AI Generate & AI TTS Provider Settings */}
-        <div className="px-4 pt-3 pb-2 bg-[#F8FAFC] border-b border-[#E2E8F0]">
-          <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#E2E8F0]/70 rounded-lg">
+        <div className="px-4 pt-3 pb-2 bg-[#F8FAFC] dark:bg-[#0F172A] border-b border-[#E2E8F0] dark:border-[#1E293B]">
+          <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#E2E8F0] dark:bg-[#1E293B] rounded-lg">
             <button
               type="button"
               onClick={() => setDrawerTab("chat")}
               className={`py-1.5 text-xs font-medium rounded-md flex items-center justify-center gap-1.5 transition-colors ${
                 drawerTab === "chat"
-                  ? "bg-white text-[#0F172A] shadow-xs"
-                  : "text-[#475569]"
+                  ? "bg-white dark:bg-[#0B1120] text-[#0F172A] dark:text-[#F8FAFC] shadow-xs"
+                  : "text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#E2E8F0]"
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>Chat &amp; Kanvas</span>
+              <span>{t.aiDrawer.tabChat}</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab("settings")}
               className={`py-1.5 text-xs font-medium rounded-md flex items-center justify-center gap-1.5 transition-colors ${
                 drawerTab === "settings"
-                  ? "bg-white text-[#0F172A] shadow-xs"
-                  : "text-[#475569]"
+                  ? "bg-white dark:bg-[#0B1120] text-[#0F172A] dark:text-[#F8FAFC] shadow-xs"
+                  : "text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#E2E8F0]"
               }`}
             >
               <Settings2 className="w-3.5 h-3.5" />
-              <span>Provider AI &amp; TTS</span>
+              <span>{t.aiDrawer.tabSettings}</span>
             </button>
           </div>
         </div>
@@ -765,7 +768,7 @@ export function AiAssistantDrawer({
               ) : (
                 <Check className="w-3.5 h-3.5" />
               )}
-              <span>Simpan &amp; Terapkan ke Server</span>
+              <span>{savingSettings ? t.aiDrawer.savingSettingsBtn : t.aiDrawer.saveSettingsBtn}</span>
             </button>
           </div>
         ) : (
@@ -786,15 +789,15 @@ export function AiAssistantDrawer({
                   onChange={(e) => setMode(e.target.value as "chat" | "apply")}
                   className="h-7 px-2 text-[11px] rounded-md border border-[#E2E8F0] bg-[#F8FAFC]"
                 >
-                  <option value="chat">Saran &amp; Diskusi</option>
-                  <option value="apply">Ubah Kanvas (JSON)</option>
+                  <option value="chat">{t.aiDrawer.modeChat}</option>
+                  <option value="apply">{t.aiDrawer.modeApply}</option>
                 </select>
                 <button
                   type="button"
                   onClick={() => setDrawerTab("settings")}
                   className="h-7 px-2 rounded-md border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[11px] text-[#334155]"
                 >
-                  Atur
+                  {t.aiDrawer.configureBtn}
                 </button>
               </div>
             </div>
@@ -804,15 +807,13 @@ export function AiAssistantDrawer({
               {messages.length === 0 && (
                 <div className="space-y-3">
                   <p className="text-xs text-[#64748B] leading-relaxed">
-                    Tanyakan saran arsitektur atau pilih mode{" "}
-                    <strong>Ubah Kanvas (JSON)</strong> untuk langsung memperbarui tahap{" "}
-                    {STEP_LABELS[step]}.
+                    {t.aiDrawer.emptyIntro} ({t.aiDrawer.stepLabels[step]})
                   </p>
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-semibold text-[#475569]">
-                      Contoh prompt cepat
+                      {t.aiDrawer.quickPrompts}
                     </div>
-                    {QUICK_PROMPTS[step].map((q) => (
+                    {t.aiDrawer.prompts[step].map((q) => (
                       <button
                         key={q}
                         type="button"
@@ -860,10 +861,10 @@ export function AiAssistantDrawer({
                           {appliedId === m.id ? (
                             <>
                               <Check className="w-3 h-3" />
-                              <span>Diterapkan</span>
+                              <span>{t.aiDrawer.appliedBtn}</span>
                             </>
                           ) : (
-                            <span>Terapkan ke Kanvas</span>
+                            <span>{t.aiDrawer.applyBtn}</span>
                           )}
                         </button>
                       )}
@@ -880,7 +881,7 @@ export function AiAssistantDrawer({
               {loading && (
                 <div className="flex items-center gap-2 text-xs text-[#64748B] p-2">
                   <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
-                  <span>Memproses konteks {STEP_LABELS[step]}...</span>
+                  <span>{t.aiDrawer.sending}</span>
                 </div>
               )}
             </div>
@@ -897,8 +898,8 @@ export function AiAssistantDrawer({
                 rows={2}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={`Tulis instruksi untuk ${STEP_LABELS[step]}...`}
-                aria-label="Instruksi untuk Asisten AI"
+                placeholder={`${t.aiDrawer.placeholderPrefix} ${t.aiDrawer.stepLabels[step]}...`}
+                aria-label={t.header.aiAssistant}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -909,7 +910,7 @@ export function AiAssistantDrawer({
               />
               <div className="flex items-center justify-between">
                 <span className="text-[11px] text-[#64748B]">
-                  Tekan Enter untuk kirim
+                  {t.aiDrawer.enterHint}
                 </span>
                 <button
                   type="submit"
@@ -917,7 +918,7 @@ export function AiAssistantDrawer({
                   className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>Kirim</span>
+                  <span>{t.aiDrawer.send}</span>
                 </button>
               </div>
             </form>

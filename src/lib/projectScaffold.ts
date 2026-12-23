@@ -17,6 +17,7 @@ import {
   CICD_LABELS,
   generatePlatformScaffoldFiles,
   getTechOption,
+  resolvePlatformScopeConfig,
   resolvePlatformStacks,
   resolvePlatformTargets,
 } from "./platformArchitecture";
@@ -200,8 +201,12 @@ export function generateProjectScaffold(
   const selectedSkills = resolveSelectedSkillIds(cfg, project.dbEngine || "sql");
   const platformLines = targets
     .map((t) => {
-      const meta = getTechOption(t, stacks[t]);
-      return `  - **${t.toUpperCase()}**: ${meta.label} (${meta.language}) → \`${meta.buildOutputs}\``;
+      const sc = resolvePlatformScopeConfig(cfg, t, styleCfg, project.dbEngine || "sql");
+      const meta = getTechOption(t, sc.stack);
+      const langSuffix = meta.label.toLowerCase().includes(meta.language.toLowerCase())
+        ? ""
+        : ` (${meta.language})`;
+      return `  - **${t.toUpperCase()}**: ${meta.label}${langSuffix} · Pola \`${sc.folderPattern}\` · Coverage **${sc.coverageTarget}%** · ${sc.security.length} kontrol aman · ${sc.aiSkills.length} skill AI → \`${meta.buildOutputs}\``;
     })
     .join("\n");
 
@@ -213,13 +218,10 @@ export function generateProjectScaffold(
 
 ${project.description}
 
-## Ringkasan Arsitektur
+## Ringkasan Arsitektur Per Platform
 - **Platform Target (${targets.length})**: ${targets.map((t) => t.toUpperCase()).join(", ")}
 ${platformLines}
 - **Frontend Web & CSS**: ${frontendFw.label} + ${cssFw.label}
-- **Pola Folder**: ${PATTERN_LABELS[cfg.folderPattern]}
-- **Testing**: ${cfg.testing.join(", ") || "Belum dipilih"} (Target coverage: ${cfg.coverageTarget}%)
-- **Keamanan**: ${cfg.security.join(", ") || "Standar minimum"}
 - **Git Flow**: ${cfg.gitFlow} · **Commit**: ${cfg.commitConvention} · **Versioning**: ${cfg.versionScheme}
 - **CI/CD**: ${CICD_LABELS[cfg.cicd]}
 - **Koleksi Skill AI**: ${selectedSkills.length} skill terbundel di \`.ai/skills/\`
@@ -231,9 +233,10 @@ ${tableNames.map((t) => `- \`${t}\``).join("\n") || "- (belum ada tabel)"}
 ${project.uiPages.map((p) => `- **${p.name}** (\`${p.route}\`)`).join("\n")}
 
 ## Artefak Blueprint Lengkap
-- \`AGENTS.md\` & \`.ai/skills/\` — Panduan induk, manifest & ${selectedSkills.length} skill AI profesional (kode, keamanan, fitur, QA, DBA)
+- \`docs/ARCHITECTURE_SPEC.md\` — Spesifikasi arsitektur lengkap & audit keterlacakan hulu-hilir
+- \`AGENTS.md\` & \`.ai/skills/\` — Panduan induk, manifest & ${selectedSkills.length} skill AI profesional (core + khusus platform)
 - \`.ai/prompts/\` — Template prompt siap pakai untuk fitur baru, audit keamanan & code review
-- \`docs/platforms/\` — Strategi & arsitektur tiap platform aktif (${targets.map((t) => t.toUpperCase()).join(", ")})
+- \`docs/platforms/\` — Strategi & arsitektur mandiri tiap platform aktif (${targets.map((t) => t.toUpperCase()).join(", ")})
 ${targets.includes("mobile") ? "- `apps/mobile/` — Starter project mobile sesuai teknologi base terpilih\n" : ""}${targets.includes("desktop") ? "- `apps/desktop/` — Starter project desktop sesuai teknologi base terpilih\n" : ""}${targets.length >= 2 ? "- `packages/shared-contracts/` — Kontrak DTO bersama lintas platform\n" : ""}- \`database/migrations/\` — Migrasi skema, tabel Auth/RBAC, objek DB & rollback
 - \`database/seeders/\` & \`database/seed.ts\` — Seeder role RBAC & seluruh data mockup
 - \`src/backend/auth/\` & \`src/pages/LoginPage.tsx\` — Login, Register, Refresh Token & RBAC

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../lib/i18nContext";
 import {
   AlertTriangle,
   ArrowRight,
@@ -148,7 +149,9 @@ export function DbmlStudio({
   tourHighlightTable,
   tourHighlightColumn,
 }: DbmlStudioProps) {
+  const { t } = useI18n();
   const [rightView, setRightView] = useState<"erd" | "ddl">("erd");
+  const [mobilePane, setMobilePane] = useState<"code" | "erd">("erd");
   const [copied, setCopied] = useState(false);
   const [newTableName, setNewTableName] = useState("");
   const [showAddTable, setShowAddTable] = useState(false);
@@ -720,7 +723,7 @@ export function DbmlStudio({
               className="h-7 px-2.5 rounded-md border border-[#E2E8F0] hover:bg-[#F1F5F9] text-xs font-medium text-[#0F172A] flex items-center gap-1 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{engine === "nosql" ? "Tambah Koleksi" : "Tambah Tabel"}</span>
+              <span>{engine === "nosql" ? t.studio.dbmlAddCollection : t.studio.dbmlAddTable}</span>
             </button>
           )}
 
@@ -730,7 +733,7 @@ export function DbmlStudio({
             className="h-7 px-2.5 rounded-md border border-[#E2E8F0] hover:bg-[#F1F5F9] text-xs font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Sinkron dari BPMN</span>
+            <span>{t.studio.dbmlSyncFromBpmn}</span>
           </button>
           <button
             type="button"
@@ -743,7 +746,7 @@ export function DbmlStudio({
             }
             className="h-7 px-2.5 rounded-md border border-[#E2E8F0] hover:border-[#2563EB]/40 text-xs font-medium text-[#2563EB] whitespace-nowrap"
           >
-            Optimalkan AI
+            {t.studio.dbmlOptimizeAi}
           </button>
           <button
             type="button"
@@ -762,16 +765,54 @@ export function DbmlStudio({
             onClick={onNextToMock}
             className="h-7 px-3 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
           >
-            <span>Lanjut ke Mock Data</span>
+            <span>{t.studio.dbmlNextToMock}</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
+      {/* Mobile Pane Switcher — full-height focused pane on phones/tablets */}
+      <div
+        role="tablist"
+        aria-label="Panel DBML Mobile"
+        className="lg:hidden h-10 shrink-0 px-2 border-b border-[#E2E8F0] bg-white grid grid-cols-2 items-center gap-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === "code"}
+          onClick={() => setMobilePane("code")}
+          className={`h-7 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            mobilePane === "code"
+              ? "bg-[#EFF6FF] text-[#1D4ED8] font-semibold"
+              : "text-[#64748B] hover:text-[#0F172A]"
+          }`}
+        >
+          {t.studio.dbmlCodeTab} {engine === "nosql" ? "NoSQL" : "DBML"}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === "erd"}
+          onClick={() => setMobilePane("erd")}
+          className={`h-7 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            mobilePane === "erd"
+              ? "bg-[#EFF6FF] text-[#1D4ED8] font-semibold"
+              : "text-[#64748B] hover:text-[#0F172A]"
+          }`}
+        >
+          {engine === "nosql" ? t.studio.dbmlCollectionTab : t.studio.dbmlErdTab}
+        </button>
+      </div>
+
       {/* Split Pane */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
         {/* Left: Monaco Editor with Autocomplete */}
-        <section className="lg:col-span-5 flex flex-col border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-[#0F172A] text-[#E2E8F0] min-h-[300px]">
+        <section
+          className={`${
+            mobilePane === "code" ? "flex" : "hidden"
+          } lg:flex lg:col-span-5 flex-col border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-[#0F172A] text-[#E2E8F0] min-h-0`}
+        >
           <div className="h-9 px-4 border-b border-[#1E293B] flex items-center justify-between text-xs text-[#94A3B8]">
             <span className="font-mono font-medium text-[#F8FAFC]">
               {engine === "nosql" ? "nosql-schema.json" : "schema.dbml"}
@@ -803,7 +844,11 @@ export function DbmlStudio({
         </section>
 
         {/* Right: Visual ERD / Collection Map or SQL / MongoDB Output */}
-        <section className="lg:col-span-7 flex flex-col min-h-[360px] min-w-0">
+        <section
+          className={`${
+            mobilePane === "erd" ? "flex" : "hidden"
+          } lg:flex lg:col-span-7 flex-col min-h-0 min-w-0`}
+        >
           <div className="h-9 px-4 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 p-0.5 bg-[#F1F5F9] rounded-md">
               <button

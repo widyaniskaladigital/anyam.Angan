@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useI18n } from "../lib/i18nContext";
 import {
   BookOpen,
   Code2,
@@ -60,10 +61,12 @@ export function UiComponentFoundation({
   onChangeComponents,
   onChangeStyleConfig,
 }: UiComponentFoundationProps) {
+  const { t } = useI18n();
   const [selectedId, setSelectedId] = useState<string>(components[0]?.id ?? "");
   const [category, setCategory] = useState<"all" | UiReusableCategory>("all");
   const [search, setSearch] = useState("");
   const [detailTab, setDetailTab] = useState<DetailTab>("preview");
+  const [mobilePane, setMobilePane] = useState<"list" | "preview">("preview");
   const [newCompName, setNewCompName] = useState("");
   const [previewModeOverride, setPreviewModeOverride] = useState<"light" | "dark" | null>(null);
   const effectivePreviewTheme = previewModeOverride ?? previewTheme;
@@ -110,7 +113,7 @@ export function UiComponentFoundation({
     )}\n${(activeComp.baseCss || "").replace(
       /<\/style/gi,
       "<\\/style"
-    )}\n.rk-preview-stage{padding:24px;}</style></head><body>${strip}<div class="rk-preview-stage">${rendered}</div></body></html>`;
+    )}\nhtml,body{margin:0;overflow-x:auto;}.rk-preview-stage{padding:20px;min-width:520px;box-sizing:border-box;}.rk-nav,.rk-navbar,header nav{white-space:nowrap;}</style></head><body>${strip}<div class="rk-preview-stage">${rendered}</div></body></html>`;
   }, [activeComp, frameworkCss, styleConfig, frontendMeta.compExt]);
 
   const adaptedHtmlCode = useMemo(() => {
@@ -184,11 +187,11 @@ export function UiComponentFoundation({
         <div className="flex items-center gap-3 shrink-0">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
             <Palette className="w-3.5 h-3.5 text-[#2563EB]" />
-            <span>Token Desain</span>
+            <span>{t.studio.uiTokensLabel}</span>
           </div>
 
           <label className="flex items-center gap-1.5 text-xs text-[#475569]">
-            <span>Aksen</span>
+            <span>{t.studio.uiAccentLabel}</span>
             <input
               type="color"
               aria-label="Warna aksen utama"
@@ -240,10 +243,48 @@ export function UiComponentFoundation({
         </span>
       </div>
 
+      {/* Mobile Pane Switcher for Component Foundation */}
+      <div
+        role="tablist"
+        aria-label="Panel Komponen Mobile"
+        className="lg:hidden h-9 shrink-0 px-2 border-b border-[#E2E8F0] bg-[#F8FAFC] grid grid-cols-2 items-center gap-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === "list"}
+          onClick={() => setMobilePane("list")}
+          className={`h-6.5 px-2 rounded text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+            mobilePane === "list"
+              ? "bg-white text-[#1D4ED8] shadow-xs font-semibold"
+              : "text-[#64748B]"
+          }`}
+        >
+          Daftar ({components.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === "preview"}
+          onClick={() => setMobilePane("preview")}
+          className={`h-6.5 px-2 rounded text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+            mobilePane === "preview"
+              ? "bg-white text-[#1D4ED8] shadow-xs font-semibold"
+              : "text-[#64748B]"
+          }`}
+        >
+          Pratinjau &amp; Docs
+        </button>
+      </div>
+
       {/* Main Split: Library List | Preview / Docs / Code */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {/* Left: Reusable Component Library */}
-        <aside className="w-full lg:w-[264px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex flex-col max-h-[240px] lg:max-h-none">
+        <aside
+          className={`${
+            mobilePane === "list" ? "flex flex-1 min-h-0" : "hidden"
+          } lg:flex lg:flex-none w-full lg:w-[252px] xl:w-[264px] 2xl:w-[288px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex-col`}
+        >
           <div className="p-3 border-b border-[#E2E8F0] space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-2" />
@@ -277,7 +318,10 @@ export function UiComponentFoundation({
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setSelectedId(c.id)}
+                  onClick={() => {
+                    setSelectedId(c.id);
+                    setMobilePane("preview");
+                  }}
                   className={`w-full text-left px-3 py-2 rounded-lg border transition-colors ${
                     selected
                       ? "bg-[#EFF6FF] border-[#BFDBFE]"
@@ -331,10 +375,14 @@ export function UiComponentFoundation({
         </aside>
 
         {/* Right: Active Component Preview / Docs / Templates */}
-        <section className="flex-1 min-w-0 flex flex-col bg-[#F7F8FA]">
+        <section
+          className={`${
+            mobilePane === "preview" ? "flex" : "hidden"
+          } lg:flex flex-1 min-w-0 min-h-0 flex-col bg-[#F7F8FA]`}
+        >
           {activeComp ? (
             <>
-              <div className="px-4 py-2.5 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+              <div className="px-3.5 sm:px-4 py-2.5 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
                     <span className="truncate">{activeComp.name}</span>
@@ -348,12 +396,12 @@ export function UiComponentFoundation({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md">
+                <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto pb-0.5 sm:pb-0">
+                  <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
                     {(
                       [
-                        { id: "preview", label: "Pratinjau", icon: BookOpen },
-                        { id: "docs", label: "Docs", icon: FileCode },
+                        { id: "preview", label: t.studio.uiPreviewTab, icon: BookOpen },
+                        { id: "docs", label: t.studio.uiDocsTab, icon: FileCode },
                         { id: "html", label: "HTML", icon: Code2 },
                         { id: "fwcode", label: frontendMeta.compTabLabel, icon: Code2 },
                         { id: "css", label: "CSS", icon: Palette },
@@ -399,7 +447,7 @@ export function UiComponentFoundation({
 
               <div className="flex-1 min-h-0 overflow-auto">
                 {detailTab === "preview" && (
-                  <div className="p-5 space-y-5 max-w-5xl">
+                  <div className="p-3.5 sm:p-5 2xl:p-7 space-y-5 max-w-5xl 2xl:max-w-6xl mx-auto">
                     <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
                       <div className="px-4 py-2 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
                         <span className="flex items-center gap-1.5 font-medium text-[#0F172A]">

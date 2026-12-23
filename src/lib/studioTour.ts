@@ -5,6 +5,7 @@ import type {
   DbmlSchema,
   DbProgrammableObject,
   MockDatasets,
+  PlatformTarget,
   StepId,
   StudioProject,
   UiPage,
@@ -17,8 +18,9 @@ import { CSS_FRAMEWORKS, DEFAULT_UI_STYLE_CONFIG } from "./uiFrameworkStyles";
 import { FRONTEND_FRAMEWORKS, resolveFrontendFramework } from "./frontendFrameworks";
 import {
   CICD_LABELS,
+  computeBlueprintTraceability,
   getTechOption,
-  resolvePlatformStacks,
+  resolvePlatformScopeConfig,
   resolvePlatformTargets,
 } from "./platformArchitecture";
 import { resolveSelectedSkillIds } from "./blueprintSkills";
@@ -68,6 +70,9 @@ export interface StudioTourStep {
   uiComponentId?: string;
   uiActionTrigger?: TourUiActionTrigger;
   projectSection?: "config" | "preview";
+  projectPlatformTab?: PlatformTarget | "release";
+  projectFileCategory?: "all" | "platform" | "skills" | "db" | "auth" | "api" | "ui" | "devops";
+  projectOpenPath?: string;
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -250,10 +255,10 @@ export function buildDbmlTourSteps(
     stageLabel: STAGE_LABELS.dbml,
     title: `Arsitektur Skema ${engineLabel}`,
     subtitle: `${totalTables} tabel/koleksi · ${totalRefs} relasi aktif`,
-    goal: "Memetakan seluruh entitas, tipe kolom, panjang data, dan relasi ERD yang bersih tanpa garis tumpang tindih.",
+    goal: "Memetakan seluruh entitas, tipe kolom, panjang data, dan relasi ERD yang bersih tanpa garis tumpang tindih untuk semua platform target.",
     narration: `Di tahap skema database ini, seluruh proses bisnis diterjemahkan ke ${totalTables} ${
       dbEngine === "nosql" ? "koleksi dokumen" : "tabel relasional"
-    } dengan ${totalRefs} relasi (${oneToOne} One to One, ${oneToMany} One to Many, dan ${manyToMany} Many to Many). Semua panah relasi dirutekan melalui jalur terpisah agar mudah dibaca dari hulu ke hilir.`,
+    } dengan ${totalRefs} relasi (${oneToOne} One to One, ${oneToMany} One to Many, dan ${manyToMany} Many to Many). Semua panah relasi dirutekan melalui jalur terpisah agar mudah dibaca dan otomatis menjadi kontrak DTO lintas platform.`,
     pauseAfterMs: 3000,
     animationStyle: "pulse",
     dbTable: schema.tables[0]?.name,
@@ -391,8 +396,8 @@ export function buildMockTourSteps(
       stageLabel: STAGE_LABELS.mock,
       title: "Data Uji Realistis & Integritas FK",
       subtitle: `${activeTables.length} tabel terisi · ${totalRows} baris total`,
-      goal: "Memvalidasi struktur baris data tiruan dan konsistensi Foreign Key sebelum diuji dengan query.",
-      narration: `Tahap Mock Data menyiapkan ${totalRows} baris data uji berbahasa Indonesia pada ${activeTables.length} tabel dengan relasi Foreign Key yang konsisten. Anda juga dapat langsung mengganti mode default SQL atau NoSQL dari panel kiri.`,
+      goal: "Memvalidasi struktur baris data tiruan, konsistensi Foreign Key, dan kesiapan seeder untuk pengujian Web/Mobile/Desktop.",
+      narration: `Tahap Mock Data menyiapkan ${totalRows} baris data uji berbahasa Indonesia pada ${activeTables.length} tabel dengan relasi Foreign Key yang konsisten. Anda dapat langsung mengganti mode default SQL atau NoSQL, dan seluruh data ini ikut dibundel sebagai seeder otomatis di blueprint.`,
       pauseAfterMs: 2600,
       animationStyle: "spotlight",
       mockTab: "table",
@@ -539,22 +544,25 @@ export function buildUiTourSteps(
   return steps.map((s, i) => ({ ...s, stepIndex: i }));
 }
 
-export function buildProjectTourSteps(project: StudioProject): StudioTourStep[] {
+export function buildProjectTourSteps(
+  project: StudioProject,
+  schema?: DbmlSchema
+): StudioTourStep[] {
   const cfg = project.projectConfig;
   const styleCfg = project.uiStyleConfig || DEFAULT_UI_STYLE_CONFIG;
   const frontendFw = FRONTEND_FRAMEWORKS[resolveFrontendFramework(styleCfg)];
   const cssFw = CSS_FRAMEWORKS[styleCfg.framework];
   const targets = resolvePlatformTargets(cfg);
-  const stacks = resolvePlatformStacks(cfg, styleCfg);
   const dbEngine = project.dbEngine || "sql";
   const engineLabel = dbEngine === "nosql" ? "NoSQL (MongoDB)" : "SQL (PostgreSQL / SQLite)";
   const skillCount = resolveSelectedSkillIds(cfg, dbEngine).length;
   const platformHuman = PLATFORM_LABELS[cfg.platform] || cfg.platform.toUpperCase();
   const stackSummary = targets
-    .map((t) => `${t.toUpperCase()}: ${getTechOption(t, stacks[t]).shortLabel}`)
+    .map((t) => `${t.toUpperCase()}: ${getTechOption(t, resolvePlatformScopeConfig(cfg, t, styleCfg, dbEngine).stack).shortLabel}`)
     .join(" · ");
+  const trace = schema ? computeBlueprintTraceability(project, schema) : null;
 
-  return [
+  const steps: StudioTourStep[] = [
     {
       key: "project:platform",
       stepIndex: 0,
@@ -562,39 +570,63 @@ export function buildProjectTourSteps(project: StudioProject): StudioTourStep[] 
       stageLabel: STAGE_LABELS.project,
       title: `Platform Target: ${cfg.platform.toUpperCase()} (${targets.map((t) => t.toUpperCase()).join(" + ")})`,
       subtitle: `${targets.includes("web") ? `${frontendFw.shortLabel} + ${cssFw.shortLabel} · ` : ""}${stackSummary} · ${engineLabel}`,
-      goal: "Menjelaskan checklist platform aktif, rekomendasi teknologi base tiap platform, dan frontend stack proyek.",
-      narration: `Proyek "${project.name}" menargetkan platform ${platformHuman} (${targets.map((t) => t.toUpperCase()).join(", ")}) dengan kombinasi ${stackSummary}. Frontend web memakai ${frontendFw.label} + ${cssFw.label} serta database ${engineLabel}.`,
+      goal: "Menjelaskan checklist platform aktif serta pemisahan scope mandiri (poin 1, 2, 3, 4, dan 6) untuk tiap platform.",
+      narration: `Proyek "${project.name}" menargetkan platform ${platformHuman} (${targets.map((t) => t.toUpperCase()).join(", ")})${
+        targets.includes("web") ? ` dengan frontend web ${frontendFw.label} dan ${cssFw.label}` : ""
+      }. Setiap platform kini memiliki tab scope mandiri agar pilihan teknologi base, pola folder, strategi testing, keamanan, dan skill AI benar-benar spesifik dan realistis sesuai karakteristik masing-masing teknologi.`,
       pauseAfterMs: 3200,
       animationStyle: "pulse",
       projectSection: "config",
+      projectPlatformTab: targets[0] || "release",
+      projectFileCategory: "platform",
+      projectOpenPath: targets.length >= 2 ? "docs/platforms/MULTI_PLATFORM_STRATEGY.md" : `docs/platforms/${(targets[0] || "web").toUpperCase()}_ARCHITECTURE.md`,
     },
-    {
-      key: "project:architecture",
-      stepIndex: 1,
+  ];
+
+  // Dedicated live-tab-switching step for every checked platform
+  targets.forEach((plat) => {
+    const sc = resolvePlatformScopeConfig(cfg, plat, styleCfg, dbEngine);
+    const tech = getTechOption(plat, sc.stack);
+    const platLabel = plat === "web" ? "Web" : plat === "mobile" ? "Mobile" : "Desktop";
+    steps.push({
+      key: `project:scope:${plat}`,
+      stepIndex: steps.length,
       stage: "project",
       stageLabel: STAGE_LABELS.project,
-      title: `Pola Folder & Otomasi Rilis (${cfg.folderPattern})`,
-      subtitle: `Git Flow: ${cfg.gitFlow} · CI/CD: ${CICD_LABELS[cfg.cicd]}`,
-      goal: "Memastikan pola folder, testing, keamanan, dan pipeline CI/CD selaras dengan platform yang dicentang.",
-      narration: `Setiap pilihan platform otomatis mempengaruhi poin 2 sampai 5: struktur folder ${cfg.folderPattern}, ${cfg.testing.length} lapisan pengujian (${cfg.coverageTarget}% coverage), ${cfg.security.length} kontrol keamanan, serta pipeline ${CICD_LABELS[cfg.cicd]}.`,
+      title: `Scope ${platLabel}: ${tech.shortLabel} (${sc.folderPattern})`,
+      subtitle: `${tech.language} · ${sc.testing.length} tes (${sc.coverageTarget}%) · ${sc.security.length} kontrol aman · ${sc.aiSkills.length} skill AI`,
+      goal: `Meninjau konfigurasi poin 1, 2 (preview folder), 3 (testing), 4 (keamanan), dan 6 (skill AI) khusus ${platLabel}.`,
+      narration: `Sekarang kita membuka tab scope ${platLabel} dengan teknologi base ${tech.label}. Di dalamnya sudah terisolasi pola folder ${sc.folderPattern} lengkap dengan preview pohon direktori, ${sc.testing.length} lapisan pengujian dengan target coverage ${sc.coverageTarget}%, ${sc.security.length} kontrol keamanan khas ${tech.shortLabel}, serta ${sc.aiSkills.length} skill AI yang relevan.`,
       pauseAfterMs: 3100,
       animationStyle: "spotlight",
       projectSection: "config",
-    },
-    {
-      key: "project:quality",
-      stepIndex: 2,
-      stage: "project",
-      stageLabel: STAGE_LABELS.project,
-      title: `Blueprint Lengkap + ${skillCount} Skill AI (.zip)`,
-      subtitle: `AGENTS.md · .ai/skills · Starter Multi-Platform`,
-      goal: "Memverifikasi starter tiap platform, migrasi, auth/RBAC, serta koleksi skill AI profesional siap diunduh.",
-      narration: `Unduhan blueprint .zip kini menyertakan starter tiap platform aktif, kontrak bersama, migrasi dan seeder, login RBAC, API CRUD, serta ${skillCount} skill AI profesional lengkap dengan AGENTS.md dan template prompt untuk menjaga kode, keamanan, dan pengembangan fitur kedepan.`,
-      pauseAfterMs: 3300,
-      animationStyle: "spotlight",
-      projectSection: "preview",
-    },
-  ];
+      projectPlatformTab: plat,
+      projectFileCategory: "platform",
+      projectOpenPath: `docs/platforms/${plat.toUpperCase()}_ARCHITECTURE.md`,
+    });
+  });
+
+  // Final Release, Traceability Audit & Download step
+  steps.push({
+    key: "project:quality",
+    stepIndex: steps.length,
+    stage: "project",
+    stageLabel: STAGE_LABELS.project,
+    title: `Rilis, Audit & Blueprint Lengkap + ${skillCount} Skill AI (.zip)`,
+    subtitle: `${CICD_LABELS[cfg.cicd]} · ${cfg.gitFlow}${trace ? ` · Audit ${trace.passedChecks}/${trace.totalChecks} OK` : ""}`,
+    goal: "Memverifikasi audit keterlacakan BPMN → DBML → Mock → UI → Platform, lalu mengunduh Spec .md atau Blueprint .zip.",
+    narration: `Terakhir, tab Rilis dan Audit menyatukan poin 5 (Git Flow ${cfg.gitFlow} dan pipeline ${CICD_LABELS[cfg.cicd]}), matriks lintas platform${
+      trace ? `, serta audit keterlacakan otomatis (${trace.passedChecks} dari ${trace.totalChecks} pemeriksaan lulus)` : ""
+    }. Unduh Blueprint .zip atau Spec .md untuk mendapatkan migrasi, seeder, login RBAC, starter tiap platform, AGENTS.md, dan ${skillCount} skill AI siap pakai.`,
+    pauseAfterMs: 3400,
+    animationStyle: "flow",
+    projectSection: "preview",
+    projectPlatformTab: "release",
+    projectFileCategory: "skills",
+    projectOpenPath: "AGENTS.md",
+  });
+
+  return steps.map((s, i) => ({ ...s, stepIndex: i }));
 }
 
 export function buildStageTourSteps(
@@ -636,7 +668,7 @@ export function buildStageTourSteps(
       project.uiComponents?.length || 0
     );
   }
-  return buildProjectTourSteps(project);
+  return buildProjectTourSteps(project, schema);
 }
 
 /**
@@ -686,7 +718,7 @@ export function buildFullSystemTourSteps(
       project.uiStyleConfig,
       project.uiComponents?.length || 0
     ),
-    ...buildProjectTourSteps(project),
+    ...buildProjectTourSteps(project, schema),
   ];
 
   return combined.map((s, idx) => ({ ...s, stepIndex: idx }));
@@ -716,6 +748,8 @@ export function exportStudioTourMarkdown(
       lines.push(`- **Query Demo NoSQL**: \`${s.demoQueryNosql}\``);
     }
     if (s.uiRoute) lines.push(`- **Rute UI**: \`${s.uiRoute}\``);
+    if (s.projectPlatformTab) lines.push(`- **Tab Scope Proyek**: \`${s.projectPlatformTab}\``);
+    if (s.projectOpenPath) lines.push(`- **Fokus File**: \`${s.projectOpenPath}\``);
     lines.push(`- **Penjelasan**: ${s.narration}`);
     lines.push(`- **Jeda pindah**: ${(s.pauseAfterMs / 1000).toFixed(1)} detik`);
     lines.push("");

@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { getTtsLanguageTag } from "../lib/i18n";
+import { useI18n } from "../lib/i18nContext";
 import {
   ChevronDown,
   ChevronLeft,
@@ -160,6 +162,7 @@ export function StudioTourOverlay({
   onRedirectUi,
   onClose,
 }: StudioTourOverlayProps) {
+  const { lang, t } = useI18n();
   const [steps, setSteps] = useState<StudioTourStep[]>(incomingSteps);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -367,7 +370,10 @@ export function StudioTourOverlay({
     const activeProv = providerOverride || (ttsMode === "custom" ? "custom" : "gemini");
     const effectiveVoice =
       activeProv === "custom" ? ttsSettings?.custom.voice || voice : voice;
-    const effectiveLang = ttsSettings?.language || "id-ID";
+    const effectiveLang =
+      ttsSettings?.language && ttsSettings.language !== "id-ID"
+        ? ttsSettings.language
+        : getTtsLanguageTag(lang);
     const cacheKey = `${activeProv}:${effectiveLang}:${effectiveVoice}:${text}`;
     const existing = audioCacheRef.current.get(cacheKey);
     if (existing) return existing;
@@ -972,13 +978,18 @@ export function StudioTourOverlay({
   const handleGenerateAiStory = async () => {
     setGeneratingStory(true);
     setErrorMsg(null);
-    setStatusMessage("Menyusun naskah cerita presentasi dengan Gemini AI...");
+    setStatusMessage(
+      lang === "en"
+        ? "Writing presentation story script with Gemini AI..."
+        : "Menyusun naskah cerita presentasi dengan Gemini AI..."
+    );
     try {
       const resp = await fetch("/api/ai/tour-story", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           projectName,
+          lang,
           steps: steps.slice(0, 30),
         }),
       });
@@ -987,7 +998,7 @@ export function StudioTourOverlay({
         error?: string;
       };
       if (!resp.ok || !Array.isArray(data.segments)) {
-        throw new Error(data.error || "Gagal menyusun cerita AI.");
+        throw new Error(data.error || (lang === "en" ? "Failed to generate AI story." : "Gagal menyusun cerita AI."));
       }
       const map = new Map(data.segments.map((s) => [s.key, s]));
       setSteps((prev) =>
@@ -1069,9 +1080,9 @@ export function StudioTourOverlay({
   return (
     <div
       data-testid="studio-tour-overlay"
-      className="fixed inset-x-0 bottom-0 z-50 px-3 pb-3 pointer-events-none flex justify-center"
+      className="fixed inset-x-0 bottom-0 z-50 px-2 pb-2 sm:px-3 sm:pb-3 pointer-events-none flex justify-center"
     >
-      <div className="pointer-events-auto w-full max-w-6xl bg-[#0F172A] text-white border border-[#334155] rounded-2xl shadow-2xl overflow-hidden">
+      <div className="pointer-events-auto w-full max-w-6xl bg-[#0F172A] text-white border border-[#334155] rounded-xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[48vh] sm:max-h-[78vh]">
         {/* Top Progress Strip */}
         <div className="h-1 w-full bg-[#1E293B]">
           <div
@@ -1081,7 +1092,7 @@ export function StudioTourOverlay({
         </div>
 
         {/* Header Row */}
-        <div className="px-3.5 py-2 border-b border-[#1E293B] flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
+        <div className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 border-b border-[#1E293B] flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="px-2 py-0.5 rounded bg-[#2563EB] text-[10px] font-bold tracking-wide uppercase shrink-0 tabular-nums">
               Tour {currentIndex + 1}/{steps.length}
@@ -1098,7 +1109,7 @@ export function StudioTourOverlay({
                     : "text-[#94A3B8] hover:text-white"
                 }`}
               >
-                Fokus Tab
+                {t.tour.tabFocus}
               </button>
               <button
                 type="button"
@@ -1109,7 +1120,7 @@ export function StudioTourOverlay({
                     : "text-[#94A3B8] hover:text-white"
                 }`}
               >
-                Tour Utuh
+                {t.tour.fullTour}
               </button>
             </div>
 
@@ -1384,18 +1395,19 @@ export function StudioTourOverlay({
             </div>
           </div>
         ) : (
-        /* Main Animated Story Slide Body */
-        <div className="px-3.5 py-2.5 space-y-2">
+        <>
+        {/* Main Animated Story Slide Body */}
+        <div className="px-3 sm:px-3.5 py-2 sm:py-2.5 space-y-1.5 sm:space-y-2 overflow-y-auto flex-1 min-h-0">
           <div
             key={activeStep.key}
             className="flex flex-wrap items-start justify-between gap-2 tour-fade-in"
           >
             <div className="space-y-1 min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#1E293B] border border-[#334155] text-[#93C5FD] uppercase">
                   {activeStep.stageLabel}
                 </span>
-                <h3 className="text-base font-bold text-white leading-snug">
+                <h3 className="text-sm sm:text-base font-bold text-white leading-snug">
                   {activeStep.title}
                 </h3>
                 {activeStep.actorRole && (
@@ -1450,14 +1462,14 @@ export function StudioTourOverlay({
               {activeStep.goal && (
                 <div className="text-[11.5px] text-[#A7F3D0] bg-[#064E3B]/45 border border-[#10B981]/35 rounded-md px-2.5 py-1 leading-snug">
                   <strong className="uppercase tracking-wide text-[9.5px] mr-1.5 text-[#6EE7B7]">
-                    Tujuan:
+                    {t.tour.goal}
                   </strong>
                   <span>{activeStep.goal}</span>
                 </div>
               )}
-              <p className="text-[13px] text-[#E2E8F0] leading-snug">
+              <p className="text-xs sm:text-[13px] text-[#E2E8F0] leading-snug">
                 <strong className="uppercase tracking-wide text-[9.5px] mr-1.5 text-[#93C5FD]">
-                  Penjelasan:
+                  {t.tour.explanation}
                 </strong>
                 <span>{activeStep.narration}</span>
               </p>
@@ -1557,38 +1569,39 @@ export function StudioTourOverlay({
               )}
             </div>
           )}
+        </div>
 
-          {/* Controls Toolbar */}
-          <div className="pt-2 border-t border-[#1E293B] flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-1.5">
+        {/* Sticky Controls Toolbar — always visible on mobile without scrolling */}
+        <div className="px-3 sm:px-3.5 py-2 border-t border-[#1E293B] bg-[#0F172A] shrink-0 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 text-xs">
+          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
               <button
                 type="button"
                 aria-label="Langkah sebelumnya"
                 disabled={currentIndex === 0}
                 onClick={handlePrev}
-                className="h-8 w-8 rounded-lg bg-[#1E293B] hover:bg-[#334155] disabled:opacity-40 flex items-center justify-center"
+                className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg bg-[#1E293B] hover:bg-[#334155] disabled:opacity-40 flex items-center justify-center"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={handleTogglePlay}
-                className="h-8 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold flex items-center gap-1.5"
+                className="h-7 sm:h-8 px-2.5 sm:px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap"
               >
                 {isPlaying ? (
                   <>
                     <Pause className="w-3.5 h-3.5" />
-                    <span>Jeda</span>
+                    <span>{t.tour.pause}</span>
                   </>
                 ) : phase === "finished" ? (
                   <>
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Ulangi Tour</span>
+                    <span>{t.tour.restart}</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5" />
-                    <span>Mulai Presentasi</span>
+                    <span>{t.tour.startPresentation}</span>
                   </>
                 )}
               </button>
@@ -1777,7 +1790,7 @@ export function StudioTourOverlay({
               </select>
             </div>
           </div>
-        </div>
+        </>
         )}
       </div>
     </div>

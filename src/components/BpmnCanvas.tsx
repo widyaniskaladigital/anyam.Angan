@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../lib/i18nContext";
 import {
   ArrowDown,
   ArrowRight,
@@ -237,11 +238,13 @@ export function BpmnCanvas({
   onStartGlobalTour,
   externalTourNodeId,
 }: BpmnCanvasProps) {
+  const { t } = useI18n();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     diagram.nodes[0]?.id ?? null
   );
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(1);
+  const [mobilePane, setMobilePane] = useState<"list" | "canvas" | "props">("canvas");
   const [connectingFrom, setConnectingFrom] = useState<string | null>(null);
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState<{
@@ -750,11 +753,45 @@ export function BpmnCanvas({
 
   return (
     <div className="flex h-full min-h-0 flex-col lg:flex-row bg-[#F7F8FA]">
+      {/* Mobile Pane Switcher — full-height focused pane on phones/tablets */}
+      <div
+        role="tablist"
+        aria-label="Panel BPMN Mobile"
+        className="lg:hidden h-10 shrink-0 px-2 border-b border-[#E2E8F0] bg-white grid grid-cols-3 items-center gap-1"
+      >
+        {(
+          [
+            { id: "list", label: `${t.studio.bpmnListTab} (${diagrams.length})` },
+            { id: "canvas", label: t.studio.bpmnCanvasTab },
+            { id: "props", label: t.studio.bpmnPropsTab },
+          ] as const
+        ).map((pane) => (
+          <button
+            key={pane.id}
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === pane.id}
+            onClick={() => setMobilePane(pane.id)}
+            className={`h-7 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              mobilePane === pane.id
+                ? "bg-[#EFF6FF] text-[#1D4ED8] font-semibold"
+                : "text-[#64748B] hover:text-[#0F172A]"
+            }`}
+          >
+            {pane.label}
+          </button>
+        ))}
+      </div>
+
       {/* Left Sidebar: Multi-BPMN Diagram List + Tabbed Palette / Reusable / Swimlanes */}
-      <aside className="w-full lg:w-[272px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex flex-col overflow-hidden">
+      <aside
+        className={`${
+          mobilePane === "list" ? "flex flex-1 min-h-0" : "hidden"
+        } lg:flex lg:flex-none w-full lg:w-[258px] xl:w-[272px] 2xl:w-[300px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-white flex-col overflow-hidden`}
+      >
         <div className="p-3 border-b border-[#E2E8F0] space-y-2 shrink-0">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold text-[#0F172A]">Daftar Diagram BPMN</h2>
+            <h2 className="text-xs font-semibold text-[#0F172A]">{t.studio.bpmnListTitle}</h2>
             <span className="text-[11px] font-mono text-[#64748B] tabular-nums">
               {filteredDiagrams.length}/{diagrams.length}
             </span>
@@ -1231,28 +1268,33 @@ export function BpmnCanvas({
       </aside>
 
       {/* Main Drafting Canvas */}
-      <div className="flex-1 min-w-0 min-h-[420px] flex flex-col">
-        <div className="h-11 px-3 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-2 overflow-x-auto">
-          <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
-            <span className="hidden xl:inline">{diagram.lanes.length}L · {diagram.nodes.length}E · {diagram.edges.length}K</span>
+      <div
+        className={`${
+          mobilePane === "canvas" ? "flex" : "hidden"
+        } lg:flex flex-1 min-w-0 min-h-0 flex-col`}
+      >
+        <div className="h-11 px-2 xl:px-3.5 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-1 xl:gap-2 overflow-x-auto">
+          <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-[#64748B] tabular-nums whitespace-nowrap shrink-0">
+            <span>{diagram.lanes.length}L · {diagram.nodes.length}E · {diagram.edges.length}K</span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center justify-between sm:justify-end w-full xl:w-auto gap-1 xl:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleStartStoryTour}
-              className="h-7 px-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap"
+              className="h-7 px-1.5 sm:px-2 xl:px-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] flex items-center gap-1 text-[11px] sm:text-[11.5px] xl:text-xs font-semibold whitespace-nowrap shrink-0"
             >
-              <PlayCircle className="w-3.5 h-3.5" />
-              <span>Tour Cerita & TTS</span>
+              <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t.studio.bpmnTourBtn}</span>
+              <span className="sm:hidden">{t.header.tour}</span>
             </button>
             <button
               type="button"
               onClick={() => setExpandOpen(true)}
-              className="h-7 px-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
+              className="h-7 px-1.5 sm:px-2 xl:px-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] flex items-center gap-1 text-[11px] sm:text-[11.5px] xl:text-xs font-medium whitespace-nowrap shrink-0"
             >
-              <Workflow className="w-3.5 h-3.5" />
-              <span>Jabarkan</span>
+              <Workflow className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t.studio.bpmnExpandBtn}</span>
               {expandedFlow.expandedLinksCount > 0 && (
                 <span className="text-[10px] font-mono bg-white px-1 rounded">
                   +{expandedFlow.expandedLinksCount}
@@ -1265,12 +1307,12 @@ export function BpmnCanvas({
               disabled={history.length === 0}
               aria-label="Urungkan perubahan"
               title="Undo"
-              className="h-7 px-2 rounded-md border border-[#E2E8F0] text-[#475569] hover:text-[#0F172A] disabled:opacity-40 flex items-center gap-1 text-xs whitespace-nowrap"
+              className="h-7 px-1.5 sm:px-2 rounded-md border border-[#E2E8F0] text-[#475569] hover:text-[#0F172A] disabled:opacity-40 flex items-center gap-1 text-xs whitespace-nowrap shrink-0"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden 2xl:inline">Undo</span>
             </button>
-            <div className="flex items-center border border-[#E2E8F0] rounded-md overflow-hidden">
+            <div className="flex items-center border border-[#E2E8F0] rounded-md overflow-hidden shrink-0">
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(2))))}
@@ -1279,7 +1321,7 @@ export function BpmnCanvas({
               >
                 <Minus className="w-3 h-3" />
               </button>
-              <span className="px-1.5 text-[11px] font-mono tabular-nums text-[#0F172A] border-x border-[#E2E8F0]">
+              <span className="px-1 sm:px-1.5 text-[10.5px] sm:text-[11px] font-mono tabular-nums text-[#0F172A] border-x border-[#E2E8F0]">
                 {Math.round(zoom * 100)}%
               </span>
               <button
@@ -1294,7 +1336,7 @@ export function BpmnCanvas({
                 type="button"
                 onClick={() => setZoom(1)}
                 aria-label="Reset zoom kanvas"
-                className="h-7 w-6 flex items-center justify-center hover:bg-[#F1F5F9] text-[#475569] border-l border-[#E2E8F0]"
+                className="hidden sm:flex h-7 w-6 items-center justify-center hover:bg-[#F1F5F9] text-[#475569] border-l border-[#E2E8F0]"
               >
                 <Maximize2 className="w-3 h-3" />
               </button>
@@ -1302,10 +1344,11 @@ export function BpmnCanvas({
             <button
               type="button"
               onClick={onGenerateDbml}
-              className="h-7 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="h-7 px-2 sm:px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] sm:text-xs font-medium flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
-              <span>Sinkron DBML</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t.studio.bpmnSyncDbml}</span>
+              <span className="sm:hidden">{t.studio.bpmnSyncShort}</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
@@ -1756,14 +1799,18 @@ export function BpmnCanvas({
       </div>
 
       {/* Right Properties Inspector */}
-      <aside className="w-full lg:w-[262px] shrink-0 border-t lg:border-t-0 lg:border-l border-[#E2E8F0] bg-white p-4 overflow-y-auto">
-        <h2 className="text-sm font-semibold text-[#0F172A] mb-3">Properti</h2>
+      <aside
+        className={`${
+          mobilePane === "props" ? "block flex-1 min-h-0" : "hidden"
+        } lg:block lg:flex-none w-full lg:w-[250px] xl:w-[262px] 2xl:w-[292px] shrink-0 border-t lg:border-t-0 lg:border-l border-[#E2E8F0] bg-white p-4 overflow-y-auto`}
+      >
+        <h2 className="text-sm font-semibold text-[#0F172A] mb-3">{t.studio.bpmnProperties}</h2>
 
         {selectedNode ? (
           <div className="space-y-3.5">
             <div>
               <label htmlFor="bpmn-node-label" className="block text-xs font-medium text-[#475569] mb-1">
-                Label Elemen
+                {t.studio.bpmnElementLabel}
               </label>
               <input
                 id="bpmn-node-label"

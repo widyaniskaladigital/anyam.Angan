@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Copy, FolderPlus, Moon, Pencil, PlayCircle, Sparkles, Sun, Trash2 } from "lucide-react";
+import { Copy, FolderPlus, Globe, Moon, Pencil, PlayCircle, Sparkles, Sun, Trash2 } from "lucide-react";
 import type {
   BpmnDiagram,
   BpmnDiagramItem,
@@ -33,9 +33,14 @@ import { BpmnCanvas } from "./components/BpmnCanvas";
 import { DbmlStudio } from "./components/DbmlStudio";
 import { MockDataStudio } from "./components/MockDataStudio";
 import { VisualAppStudio } from "./components/VisualAppStudio";
-import { ProjectArchitectStudio } from "./components/ProjectArchitectStudio";
+import {
+  ProjectArchitectStudio,
+  type ProjectTourDirective,
+} from "./components/ProjectArchitectStudio";
 import { AiAssistantDrawer } from "./components/AiAssistantDrawer";
 import { StudioTourOverlay } from "./components/StudioTourOverlay";
+import { WelcomeLanguageModal } from "./components/WelcomeLanguageModal";
+import { useI18n } from "./lib/i18nContext";
 import {
   buildFullSystemTourSteps,
   buildStageTourSteps,
@@ -137,6 +142,7 @@ function loadInitialProjects(): StudioProject[] {
 }
 
 export default function App() {
+  const { lang, toggleLang, showWelcome, completeWelcome, t } = useI18n();
   const [projects, setProjects] = useState<StudioProject[]>(loadInitialProjects);
   const [activeProjectId, setActiveProjectId] = useState<string>(() => {
     const list = loadInitialProjects();
@@ -195,6 +201,8 @@ export default function App() {
     queryMode?: DatabaseEngine;
     runNonce?: number;
   } | null>(null);
+  const [tourProjectDirective, setTourProjectDirective] =
+    useState<ProjectTourDirective | null>(null);
 
   useEffect(() => {
     try {
@@ -303,6 +311,7 @@ export default function App() {
     setTourUiPageId(null);
     setTourUiDirective(null);
     setTourMockDirective(null);
+    setTourProjectDirective(null);
   }, []);
 
   const openTourForCurrentStage = (scopeOverride: TourScope = "stage") => {
@@ -374,6 +383,12 @@ export default function App() {
         setTourDbColumn(null);
         setTourUiPageId(null);
         setTourUiDirective(null);
+        setTourProjectDirective((prev) => ({
+          tab: tStep.projectPlatformTab,
+          fileCategory: tStep.projectFileCategory,
+          openPath: tStep.projectOpenPath,
+          nonce: (prev?.nonce || 0) + 1,
+        }));
       }
     },
     [step, activeBpmnId, activeBpmnList, activeProject.id, activeEngine]
@@ -875,24 +890,24 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen flex flex-col bg-[#F7F8FA] overflow-hidden">
+    <div className="h-[100dvh] flex flex-col bg-[#F7F8FA] overflow-hidden">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="h-14 shrink-0 px-5 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-8">
+      <header className="h-12 sm:h-14 shrink-0 px-3 sm:px-5 2xl:px-7 border-b border-[#E2E8F0] bg-white flex items-center justify-between gap-2 sm:gap-5 lg:gap-8">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             goToStep("bpmn");
           }}
-          className="text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
+          className="text-base sm:text-lg 2xl:text-[19px] font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
           style={{ fontFamily: "var(--font-display)" }}
         >
           Rangka
         </a>
 
         <nav
-          aria-label="Tahap Perancangan Sistem"
-          className="hidden md:flex items-center gap-6 h-full"
+          aria-label={lang === "en" ? "System Design Stages" : "Tahap Perancangan Sistem"}
+          className="hidden md:flex items-center gap-4 lg:gap-6 2xl:gap-8 h-full"
         >
           {STEPS.map((s) => {
             const active = step === s.id;
@@ -902,83 +917,96 @@ export default function App() {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => goToStep(s.id)}
-                className={`h-full px-1 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-full px-1 text-[13px] lg:text-sm 2xl:text-[15px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? "border-[#2563EB] text-[#0F172A]"
                     : "border-transparent text-[#64748B] hover:text-[#0F172A]"
                 }`}
               >
-                {s.label}
+                {t.steps[s.id]}
               </button>
             );
           })}
         </nav>
 
-        <div className="shrink-0 flex items-center gap-2">
+        <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            data-testid="language-toggle"
+            aria-label={t.header.switchLangAria}
+            title={t.header.switchLangTitle}
+            onClick={toggleLang}
+            className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Globe className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+            <span className="font-mono uppercase">{lang}</span>
+          </button>
           <button
             type="button"
             data-testid="theme-toggle"
-            aria-label={darkMode ? "Aktifkan mode terang" : "Aktifkan mode gelap"}
+            aria-label={darkMode ? t.header.toLightAria : t.header.toDarkAria}
             aria-pressed={darkMode}
-            title={darkMode ? "Mode Terang" : "Mode Gelap"}
+            title={darkMode ? t.header.light : t.header.dark}
             onClick={() => setDarkMode((prev) => !prev)}
-            className="h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             {darkMode ? (
               <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />
             ) : (
               <Moon className="w-3.5 h-3.5 text-[#475569]" />
             )}
-            <span className="hidden sm:inline">{darkMode ? "Terang" : "Gelap"}</span>
+            <span className="hidden lg:inline">{darkMode ? t.header.light : t.header.dark}</span>
           </button>
           <button
             type="button"
             onClick={() => openTourForCurrentStage("stage")}
-            className="h-9 px-3 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#047857] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] text-[#047857] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             <PlayCircle className="w-3.5 h-3.5" />
-            <span>Tour</span>
+            <span>{t.header.tour}</span>
           </button>
           <button
             type="button"
             onClick={() => openAiWith()}
-            className="h-9 px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="h-8 sm:h-9 px-2.5 sm:px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Asisten AI</span>
+            <span className="hidden sm:inline">{t.header.aiAssistant}</span>
+            <span className="sm:hidden sr-only">AI</span>
           </button>
         </div>
       </header>
 
-      {/* Mobile Step Nav */}
+      {/* Mobile Step Nav — all 5 steps fit cleanly at 360px+ with zero clipping */}
       <nav
-        aria-label="Navigasi Tahap Mobile"
-        className="md:hidden h-10 shrink-0 px-3 border-b border-[#E2E8F0] bg-white flex items-center gap-2 overflow-x-auto"
+        aria-label={lang === "en" ? "Mobile Stage Navigation" : "Navigasi Tahap Mobile"}
+        className="md:hidden h-10 shrink-0 px-1.5 border-b border-[#E2E8F0] bg-white grid grid-cols-5 items-center gap-1"
       >
         {STEPS.map((s) => (
           <button
             key={s.id}
             type="button"
+            aria-current={step === s.id ? "page" : undefined}
             onClick={() => goToStep(s.id)}
-            className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+            className={`h-7 px-1 text-[11.5px] font-medium rounded-md whitespace-nowrap text-center transition-colors ${
               step === s.id
                 ? "bg-[#EFF6FF] text-[#1D4ED8]"
-                : "text-[#64748B]"
+                : "text-[#64748B] hover:text-[#0F172A]"
             }`}
           >
-            {s.label}
+            {t.stepsShort[s.id]}
           </button>
         ))}
       </nav>
 
       {/* Workspace Context Bar with Project Management */}
-      <div className="h-11 shrink-0 px-5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="h-10 sm:h-11 shrink-0 px-3 sm:px-5 2xl:px-7 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
           <select
-            aria-label="Pilih proyek aktif"
+            aria-label={t.workspace.selectProjectAria}
             value={activeProject.id}
             onChange={(e) => setActiveProjectId(e.target.value)}
-            className="h-7 px-2 text-xs font-semibold text-[#0F172A] bg-white border border-[#E2E8F0] rounded-md max-w-[240px] truncate"
+            className="h-7 px-2 text-xs font-semibold text-[#0F172A] bg-white border border-[#E2E8F0] rounded-md min-w-0 flex-1 sm:flex-none sm:w-[220px] lg:w-[260px] 2xl:w-[320px] truncate"
           >
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -990,31 +1018,33 @@ export default function App() {
           <button
             type="button"
             onClick={openManageProject}
-            aria-label="Kelola atau ubah proyek aktif"
-            className="h-7 px-2 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#475569] flex items-center gap-1 whitespace-nowrap shrink-0"
+            aria-label={t.workspace.manageProjectAria}
+            title={t.workspace.manageProject}
+            className="h-7 w-7 sm:w-auto sm:px-2 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#475569] flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
           >
-            <Pencil className="w-3 h-3" />
-            <span className="hidden sm:inline">Kelola</span>
+            <Pencil className="w-3 h-3 shrink-0" />
+            <span className="hidden sm:inline">{t.workspace.manageProject}</span>
           </button>
 
-          <span className="hidden lg:inline text-xs text-[#64748B] truncate max-w-[360px] ml-1">
+          <span className="hidden lg:inline text-xs text-[#64748B] truncate max-w-[380px] 2xl:max-w-[680px] ml-1">
             {activeProject.description}
           </span>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {notice && (
-            <span className="text-xs font-medium text-[#15803D] hidden sm:inline whitespace-nowrap">
+            <span className="text-xs font-medium text-[#15803D] hidden md:inline whitespace-nowrap">
               {notice}
             </span>
           )}
           <button
             type="button"
             onClick={() => setNewProjectOpen(true)}
-            className="h-7 px-2.5 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap"
+            className="h-7 px-2 sm:px-2.5 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#0F172A] flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>Proyek Baru</span>
+            <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{t.workspace.newProject}</span>
+            <span className="sm:hidden">{t.workspace.newProjectShort}</span>
           </button>
         </div>
       </div>
@@ -1156,6 +1186,7 @@ export default function App() {
               updateProject((p) => ({ ...p, customFiles: nextFiles }))
             }
             onOpenAi={openAiWith}
+            tourDirective={tourOpen ? tourProjectDirective : null}
           />
         )}
       </main>
@@ -1174,7 +1205,7 @@ export default function App() {
         onApplyStructured={handleApplyStructured}
         onSettingsUpdated={(nextSettings) => {
           setServerAiSettings(nextSettings);
-          showNotice("Pengaturan provider AI Generate & AI TTS diterapkan.");
+          showNotice(t.workspace.aiSettingsApplied);
         }}
       />
 
@@ -1222,7 +1253,7 @@ export default function App() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Kelola Proyek Aktif"
+          aria-label={t.projectModals.manageTitle}
           className="fixed inset-0 z-50 bg-[#0F172A]/40 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
@@ -1231,10 +1262,10 @@ export default function App() {
           >
             <div>
               <h2 className="text-base font-semibold text-[#0F172A]">
-                Kelola Proyek
+                {t.projectModals.manageTitle}
               </h2>
               <p className="text-xs text-[#64748B] mt-1">
-                Ubah nama, deskripsi, duplikasi, atau hapus proyek ini.
+                {t.projectModals.manageSubtitle}
               </p>
             </div>
             <div>
@@ -1242,7 +1273,7 @@ export default function App() {
                 htmlFor="edit-proj-name"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Nama Proyek
+                {t.projectModals.nameLabel}
               </label>
               <input
                 id="edit-proj-name"
@@ -1258,7 +1289,7 @@ export default function App() {
                 htmlFor="edit-proj-desc"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Deskripsi
+                {t.projectModals.descLabel}
               </label>
               <textarea
                 id="edit-proj-desc"
@@ -1277,7 +1308,7 @@ export default function App() {
                   className="h-8 px-3 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] flex items-center gap-1"
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  <span>Duplikat</span>
+                  <span>{t.projectModals.duplicateBtn}</span>
                 </button>
                 <button
                   type="button"
@@ -1286,14 +1317,14 @@ export default function App() {
                   className="h-8 px-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-medium text-[#DC2626] flex items-center gap-1 disabled:opacity-40"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Hapus</span>
+                  <span>{t.projectModals.deleteBtn}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleResetAllLocalData}
                   className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[11px] font-medium text-[#475569] whitespace-nowrap"
                 >
-                  Reset Contoh
+                  {lang === "en" ? "Reset Samples" : "Reset Contoh"}
                 </button>
               </div>
               <div className="flex items-center gap-2">
@@ -1302,13 +1333,13 @@ export default function App() {
                   onClick={() => setManageProjectOpen(false)}
                   className="h-8 px-3 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#475569] hover:bg-[#F8FAFC]"
                 >
-                  Batal
+                  {t.projectModals.cancelBtn}
                 </button>
                 <button
                   type="submit"
                   className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium"
                 >
-                  Simpan
+                  {t.projectModals.saveBtn}
                 </button>
               </div>
             </div>
@@ -1321,7 +1352,7 @@ export default function App() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Buat Proyek Baru"
+          aria-label={t.projectModals.newTitle}
           className="fixed inset-0 z-50 bg-[#0F172A]/40 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
@@ -1330,11 +1361,10 @@ export default function App() {
           >
             <div>
               <h2 className="text-base font-semibold text-[#0F172A]">
-                Buat Proyek Sistem Baru
+                {t.projectModals.newTitle}
               </h2>
               <p className="text-xs text-[#64748B] mt-1">
-                Mulai dari alur BPMN lalu lanjutkan ke DBML, Mock Data, UI, dan
-                arsitektur proyek.
+                {t.projectModals.newSubtitle}
               </p>
             </div>
             <div>
@@ -1342,7 +1372,7 @@ export default function App() {
                 htmlFor="new-proj-name"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Nama Proyek
+                {t.projectModals.nameLabel}
               </label>
               <input
                 id="new-proj-name"
@@ -1350,7 +1380,7 @@ export default function App() {
                 required
                 value={newProjectName}
                 onChange={(e) => setNewProjectName(e.target.value)}
-                placeholder="Contoh: Aplikasi Reservasi Hotel"
+                placeholder={t.projectModals.newNamePlaceholder}
                 className="w-full h-9 px-3 text-sm rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
               />
             </div>
@@ -1359,14 +1389,14 @@ export default function App() {
                 htmlFor="new-proj-desc"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Deskripsi Singkat
+                {t.projectModals.descLabel}
               </label>
               <textarea
                 id="new-proj-desc"
                 rows={2}
                 value={newProjectDesc}
                 onChange={(e) => setNewProjectDesc(e.target.value)}
-                placeholder="Ringkasan alur bisnis utama yang ingin dibangun..."
+                placeholder={t.projectModals.newDescPlaceholder}
                 className="w-full p-2.5 text-xs rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white"
               />
             </div>
@@ -1376,18 +1406,33 @@ export default function App() {
                 onClick={() => setNewProjectOpen(false)}
                 className="h-9 px-4 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#475569] hover:bg-[#F8FAFC]"
               >
-                Batal
+                {t.projectModals.cancelBtn}
               </button>
               <button
                 type="submit"
                 className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium"
               >
-                Buat Proyek
+                {t.projectModals.createBtn}
               </button>
             </div>
           </form>
         </div>
       )}
+
+      {/* First-Visit Welcome & Language Selector */}
+      <WelcomeLanguageModal
+        open={showWelcome}
+        initialLang={lang}
+        onComplete={(selectedLang) => {
+          completeWelcome(selectedLang);
+          if (selectedLang === "en" && activeProject.mockSettings.locale === "id") {
+            updateProject((p) => ({
+              ...p,
+              mockSettings: { ...p.mockSettings, locale: "global" },
+            }));
+          }
+        }}
+      />
     </div>
   );
 }

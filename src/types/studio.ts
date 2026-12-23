@@ -331,10 +331,20 @@ export type CicdOption =
   | "eas-fastlane"
   | "multi-os-release";
 
+export interface PlatformScopeConfig {
+  stack: string;
+  folderPattern: FolderPattern;
+  testing: TestingOption[];
+  coverageTarget: number;
+  security: SecurityOption[];
+  aiSkills: string[];
+}
+
 export interface ProjectConfig {
   platform: PlatformFocus;
   platformTargets?: PlatformTarget[];
   platformStacks?: Partial<Record<PlatformTarget, string>>;
+  platformConfigs?: Partial<Record<PlatformTarget, PlatformScopeConfig>>;
   aiSkills?: string[];
   folderPattern: FolderPattern;
   testing: TestingOption[];

@@ -7,6 +7,7 @@ import type {
   GeneratedFile,
   GitFlowOption,
   PlatformFocus,
+  PlatformScopeConfig,
   PlatformTarget,
   ProjectConfig,
   SecurityOption,
@@ -36,6 +37,8 @@ export interface PlatformTechBaseOption {
   linkedFrontendFramework?: FrontendFramework;
   defaultPattern: FolderPattern;
   buildOutputs: string;
+  recommendedPatterns: FolderPattern[];
+  patternTip: string;
   synergyWith?: Partial<Record<PlatformTarget, string>>;
 }
 
@@ -68,6 +71,21 @@ export interface PlatformRecommendationSummary {
   recommendedGitFlow: GitFlowOption;
   cicdReason: string;
   buildMatrixSummary: string[];
+}
+
+export interface BlueprintTraceCheck {
+  id: string;
+  stage: "bpmn" | "dbml" | "mock" | "ui" | "platform";
+  status: "ok" | "warn";
+  title: string;
+  detail: string;
+}
+
+export interface BlueprintTraceReport {
+  totalChecks: number;
+  passedChecks: number;
+  warnChecks: number;
+  checks: BlueprintTraceCheck[];
 }
 
 export const PLATFORM_TARGETS: PlatformTargetMeta[] = [
@@ -108,6 +126,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       tradeoff: "SEO publik butuh prerender/SSR tambahan jika ada landing page masif",
       linkedFrontendFramework: "react-vite",
       defaultPattern: "feature-based",
+      recommendedPatterns: ["feature-based", "clean-architecture", "atomic"],
+      patternTip: "Feature-Based atau Clean Architecture memisahkan fitur UI dari API Express.",
       buildOutputs: "dist/ (SPA) + dist/server.js",
       synergyWith: {
         mobile: "Tipe & validasi Zod bisa langsung dipakai ulang oleh React Native / Expo.",
@@ -126,6 +146,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       tradeoff: "Arsitektur server/client boundary perlu disiplin agar tidak membengkak",
       linkedFrontendFramework: "nextjs",
       defaultPattern: "clean-architecture",
+      recommendedPatterns: ["clean-architecture", "feature-based"],
+      patternTip: "Pisahkan Server Components/Route Handlers di src/app/ dari domain/services.",
       buildOutputs: ".next/ standalone container",
       synergyWith: {
         mobile: "Sangat serasi dengan Expo/React Native dalam monorepo TypeScript.",
@@ -144,6 +166,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       tradeoff: "Berbagi UI langsung dengan mobile native butuh Capacitor/webview",
       linkedFrontendFramework: "nuxt",
       defaultPattern: "feature-based",
+      recommendedPatterns: ["feature-based", "layered-mvc"],
+      patternTip: "Gunakan composables & server/api Nitro per modul domain.",
       buildOutputs: ".output/server & .output/public",
       synergyWith: {
         desktop: "Output statis Nuxt/Vue berjalan ringan di dalam shell Tauri 2.",
@@ -161,6 +185,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       tradeoff: "Ekosistem komponen enterprise lebih ramping dibanding React",
       linkedFrontendFramework: "sveltekit",
       defaultPattern: "feature-based",
+      recommendedPatterns: ["feature-based", "clean-architecture"],
+      patternTip: "Colocate +page.server.ts dan komponen fitur di src/lib/features/.",
       buildOutputs: "build/ (adapter-node)",
       synergyWith: {
         desktop: "Sangat hemat RAM saat dikombinasikan dengan Tauri 2 di desktop.",
@@ -178,6 +204,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       tradeoff: "Kurang cocok untuk canvas/editor web berat yang seluruhnya stateful",
       linkedFrontendFramework: "astro",
       defaultPattern: "atomic",
+      recommendedPatterns: ["atomic", "feature-based"],
+      patternTip: "Atomic Design sangat pas untuk menyusun island & layout Astro yang reusable.",
       buildOutputs: "dist/ hybrid output",
     },
   ],
@@ -193,6 +221,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Berbagi Zod, API client & types dengan Web", "EAS Build & OTA update", "Akses native dewasa"],
       tradeoff: "Modul native ultra-khusus terkadang memerlukan prebuild custom dev client",
       defaultPattern: "feature-based",
+      recommendedPatterns: ["feature-based", "clean-architecture"],
+      patternTip: "Expo Router + folder features/ menjaga navigasi layar dan hook API tetap rapi.",
       buildOutputs: "APK/AAB & IPA via EAS Build",
       synergyWith: {
         web: "Sinergi tertinggi jika Web memakai React/Next.js dalam satu monorepo TypeScript.",
@@ -209,6 +239,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Rendering konsisten di semua device", "Ekosistem state management kuat (Riverpod)", "Bisa ekspansi ke Desktop"],
       tradeoff: "Berbeda bahasa (Dart) dengan backend/web TypeScript",
       defaultPattern: "clean-architecture",
+      recommendedPatterns: ["clean-architecture", "feature-based"],
+      patternTip: "Flutter paling kuat dengan Clean Architecture (data / domain / presentation) + Riverpod.",
       buildOutputs: "app-release.aab & Runner.ipa",
       synergyWith: {
         desktop: "Satu codebase Dart dapat dipakai langsung untuk Desktop Windows/macOS/Linux.",
@@ -225,6 +257,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Performa native murni", "Logic sharing aman bertipe kuat", "Dukungan resmi JetBrains & Google"],
       tradeoff: "Waktu build iOS/Gradle lebih berat dan butuh keahlian Kotlin",
       defaultPattern: "clean-architecture",
+      recommendedPatterns: ["clean-architecture", "ddd"],
+      patternTip: "Pisahkan domain/repository di commonMain dan UI spesifik di androidMain/iosMain.",
       buildOutputs: "Android AAB & iOS XCFramework",
     },
     {
@@ -238,6 +272,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Reuse UI Web hingga 90%", "Akses kamera/biometrik via plugin", "Biaya pemeliharaan rendah"],
       tradeoff: "Animasi kompleks & list sangat panjang tidak semulus native/Flutter",
       defaultPattern: "feature-based",
+      recommendedPatterns: ["feature-based", "atomic"],
+      patternTip: "Gunakan adapter platform tipis agar plugin kamera/storage tetap terisolasi.",
       buildOutputs: "android/ & ios/ native wrappers",
       synergyWith: {
         web: "Memanfaatkan build dist/ Web secara langsung tanpa duplikasi layar.",
@@ -256,6 +292,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Ukuran installer ~8–15 MB", "Model keamanan kapabilitas ketat", "Konsumsi RAM jauh lebih kecil dari Electron"],
       tradeoff: "Memerlukan toolchain Rust untuk logika native/OS level",
       defaultPattern: "clean-architecture",
+      recommendedPatterns: ["clean-architecture", "ddd"],
+      patternTip: "Pisahkan command Rust (src-tauri/src/commands) dari state & adapter frontend.",
       buildOutputs: ".msi / .exe / .dmg / .AppImage",
       synergyWith: {
         web: "Membungkus langsung UI Web (React/Vue/Svelte) menjadi aplikasi desktop ringan.",
@@ -272,6 +310,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Ekosistem npm/printer/scanner luas", "Rendering identik di Windows/macOS/Linux", "Auto-update dewasa"],
       tradeoff: "Ukuran installer ~100MB+ & pemakaian memori lebih besar",
       defaultPattern: "feature-based",
+      recommendedPatterns: ["feature-based", "layered-mvc"],
+      patternTip: "Pisahkan tegas main process, preload bridge, dan renderer tanpa nodeIntegration.",
       buildOutputs: "NSIS .exe / .dmg / .AppImage",
       synergyWith: {
         web: "Full reuse kode Web & modul Node.js dari stack backend.",
@@ -288,6 +328,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Satu bahasa & UI kit dengan Mobile", "Performa grafis sangat halus", "Dukungan offline SQLite baik"],
       tradeoff: "Integrasi menu OS/windowing khusus terkadang butuh plugin tambahan",
       defaultPattern: "clean-architecture",
+      recommendedPatterns: ["clean-architecture", "feature-based"],
+      patternTip: "Tambahkan layer desktop_shell/ (tray, shortcuts, window state) di atas fitur inti.",
       buildOutputs: "Windows MSIX / macOS .app / Linux bundle",
       synergyWith: {
         mobile: "Berbagi hingga 85%+ widget & logika bisnis langsung dengan Flutter Mobile.",
@@ -304,6 +346,8 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
       strengths: ["Integrasi Windows & Active Directory solid", "Tooling enterprise matang", "Akses hardware/COM port kuat"],
       tradeoff: "Berbeda ekosistem bahasa dari backend Node.js/TS",
       defaultPattern: "ddd",
+      recommendedPatterns: ["ddd", "clean-architecture"],
+      patternTip: "Gunakan MVVM / Clean Architecture memisahkan Views, ViewModels, dan Infrastructure.",
       buildOutputs: "MSIX / Self-contained executable",
     },
   ],
@@ -312,27 +356,27 @@ export const PLATFORM_TECH_OPTIONS: Record<PlatformTarget, PlatformTechBaseOptio
 export const SCOPED_TESTING_OPTIONS: ScopedTestingOption[] = [
   {
     id: "unit",
-    label: "Unit Test (Node / Vitest / Dart)",
+    label: "Unit Test",
     description: "Validasi logika domain, kalkulasi, & parser",
     scope: ["shared"],
   },
   {
     id: "integration",
-    label: "Integration API Test",
-    description: "Uji kontrak REST/Auth & query database",
+    label: "Integration / API Contract Test",
+    description: "Uji kontrak REST/Auth & respons error",
     scope: ["shared"],
   },
   {
     id: "db-migration",
     label: "Migrasi & Rollback DB Test",
-    description: "Pastikan up/down migration idempoten",
+    description: "Pastikan skema up/down idempoten & aman",
     scope: ["shared"],
   },
   {
     id: "load",
     label: "Load / Stress Test (k6)",
     description: "Uji throughput & latensi endpoint utama",
-    scope: ["web", "shared"],
+    scope: ["web"],
   },
   {
     id: "e2e",
@@ -342,7 +386,7 @@ export const SCOPED_TESTING_OPTIONS: ScopedTestingOption[] = [
   },
   {
     id: "mobile-widget",
-    label: "Mobile Widget / Detox E2E",
+    label: "Widget / Screen E2E Test",
     description: "Uji layar sentuh Android & iOS otomatis",
     scope: ["mobile"],
   },
@@ -354,8 +398,8 @@ export const SCOPED_TESTING_OPTIONS: ScopedTestingOption[] = [
   },
   {
     id: "desktop-ipc",
-    label: "Desktop IPC & Installer Smoke Test",
-    description: "Uji keamanan bridge OS & paket instalasi",
+    label: "IPC Security & Installer Smoke Test",
+    description: "Uji bridge OS, izin sandbox & paket installer",
     scope: ["desktop"],
   },
 ];
@@ -375,14 +419,14 @@ export const SCOPED_SECURITY_OPTIONS: ScopedSecurityOption[] = [
   },
   {
     id: "validation",
-    label: "Validasi Input Ketat (Zod)",
+    label: "Validasi Input Ketat (Zod / Schema)",
     description: "Whitelist payload & cegah mass assignment",
     scope: ["shared"],
   },
   {
     id: "owasp",
     label: "Checklist Audit OWASP",
-    description: "Hardening Top 10 Web/API/Mobile",
+    description: "Hardening Top 10 sesuai standar platform",
     scope: ["shared"],
   },
   {
@@ -395,7 +439,7 @@ export const SCOPED_SECURITY_OPTIONS: ScopedSecurityOption[] = [
     id: "rate-limit",
     label: "Rate Limiting & Helmet",
     description: "Proteksi brute-force & security headers",
-    scope: ["web", "shared"],
+    scope: ["web"],
   },
   {
     id: "cors",
@@ -458,6 +502,296 @@ export function getTechOption(
   return list.find((o) => o.id === stackId) || list[0];
 }
 
+/**
+ * Returns testing options customized with tech-specific labels for a given platform & stack.
+ */
+export function getTestingOptionsForPlatform(
+  platform: PlatformTarget,
+  stackId: string
+): ScopedTestingOption[] {
+  const base = SCOPED_TESTING_OPTIONS.filter(
+    (o) => o.scope.includes(platform) || (platform === "web" && o.scope.includes("shared")) || (platform !== "web" && (o.id === "unit" || o.id === "integration"))
+  );
+  return base.map((opt) => {
+    if (platform === "mobile" && opt.id === "mobile-widget") {
+      if (stackId === "flutter") {
+        return { ...opt, label: "Widget & Golden Test (flutter_test)", description: "Uji tampilan widget, gesture & screenshot Android/iOS" };
+      }
+      if (stackId === "react-native-expo") {
+        return { ...opt, label: "RN Testing Library + Maestro/Detox", description: "Uji navigasi layar sentuh & interaksi Hermes" };
+      }
+      if (stackId === "kotlin-multiplatform") {
+        return { ...opt, label: "Compose UI Test & CommonTest", description: "Uji UI Jetpack/Compose & shared Kotlin logic" };
+      }
+      return { ...opt, label: "Capacitor WebView & Plugin Test", description: "Uji alur web di container Android/iOS" };
+    }
+    if (platform === "mobile" && opt.id === "unit") {
+      if (stackId === "flutter") return { ...opt, label: "Dart Unit Test (flutter test)" };
+      if (stackId === "kotlin-multiplatform") return { ...opt, label: "Kotlin Test (commonTest)" };
+      return { ...opt, label: "Unit Test (Jest / Vitest)" };
+    }
+    if (platform === "desktop" && opt.id === "desktop-ipc") {
+      if (stackId === "tauri") {
+        return { ...opt, label: "Rust Command & Capability Test", description: "Uji invoke allowlist, CSP & paket MSI/DMG/AppImage" };
+      }
+      if (stackId === "electron") {
+        return { ...opt, label: "Electron Preload IPC & Playwright", description: "Uji contextIsolation, preload bridge & installer" };
+      }
+      if (stackId === "dotnet-maui") {
+        return { ...opt, label: "xUnit ViewModel & MSIX Smoke Test", description: "Uji logika C# & integrasi hardware Windows" };
+      }
+      return { ...opt, label: "Flutter Desktop Window & Smoke Test", description: "Uji shortcut, tray & installer lintas OS" };
+    }
+    if (platform === "desktop" && opt.id === "unit") {
+      if (stackId === "tauri") return { ...opt, label: "Cargo Unit Test (Rust) + Vitest" };
+      if (stackId === "dotnet-maui") return { ...opt, label: "xUnit / NUnit (.NET 9)" };
+      if (stackId === "flutter-desktop") return { ...opt, label: "Dart Unit Test (flutter test)" };
+      return { ...opt, label: "Unit Test (Vitest / Node)" };
+    }
+    if (platform === "web" && opt.id === "unit") {
+      return { ...opt, label: "Unit Test (Vitest / Node Test)" };
+    }
+    return opt;
+  });
+}
+
+/**
+ * Returns security options customized with tech-specific labels for a given platform & stack.
+ */
+export function getSecurityOptionsForPlatform(
+  platform: PlatformTarget,
+  stackId: string
+): ScopedSecurityOption[] {
+  const base = SCOPED_SECURITY_OPTIONS.filter(
+    (o) =>
+      o.scope.includes(platform) ||
+      (platform === "web" && o.scope.includes("shared")) ||
+      (platform !== "web" && ["jwt", "rbac", "validation", "owasp", "env-vault"].includes(o.id))
+  );
+  return base.map((opt) => {
+    if (platform === "mobile" && opt.id === "secure-storage") {
+      if (stackId === "flutter") {
+        return { ...opt, label: "flutter_secure_storage (Keychain/Keystore)" };
+      }
+      if (stackId === "react-native-expo") {
+        return { ...opt, label: "expo-secure-store (Keychain/Keystore)" };
+      }
+      if (stackId === "kotlin-multiplatform") {
+        return { ...opt, label: "EncryptedSharedPrefs / iOS Keychain" };
+      }
+    }
+    if (platform === "mobile" && opt.id === "owasp") {
+      return { ...opt, label: "OWASP MASVS (Mobile Hardening)", description: "Standar keamanan aplikasi Android & iOS" };
+    }
+    if (platform === "desktop" && opt.id === "ipc-sandbox") {
+      if (stackId === "tauri") {
+        return { ...opt, label: "Tauri 2 Capabilities & ACL Allowlist", description: "Izin granular per window, command Rust & filesystem" };
+      }
+      if (stackId === "electron") {
+        return { ...opt, label: "ContextIsolation + Sandbox + Preload ACL", description: "Matikan nodeIntegration & batasi channel IPC" };
+      }
+      if (stackId === "dotnet-maui") {
+        return { ...opt, label: "AppContainer & Least-Privilege Policy", description: "Batasi izin filesystem & eksekusi proses lokal" };
+      }
+    }
+    if (platform === "web" && opt.id === "owasp") {
+      return { ...opt, label: "OWASP Top 10 (Web & API)", description: "Guard SQLi, XSS, SSRF, Broken Auth & IDOR" };
+    }
+    return opt;
+  });
+}
+
+/**
+ * Generates an authentic preview folder tree reflecting the selected platform, tech stack, and pattern.
+ */
+export function buildFolderPreviewTree(
+  platform: PlatformTarget,
+  stackId: string,
+  pattern: FolderPattern,
+  sampleEntity = "orders"
+): string[] {
+  const ent = sampleEntity || "orders";
+  const Cap = ent.charAt(0).toUpperCase() + ent.slice(1);
+
+  if (platform === "mobile") {
+    if (stackId === "flutter") {
+      if (pattern === "clean-architecture") {
+        return [
+          `apps/mobile/lib/core/{api_client,secure_storage}.dart`,
+          `apps/mobile/lib/features/${ent}/domain/entities/${ent}.dart`,
+          `apps/mobile/lib/features/${ent}/domain/usecases/get_${ent}.dart`,
+          `apps/mobile/lib/features/${ent}/data/repositories/${ent}_repo_impl.dart`,
+          `apps/mobile/lib/features/${ent}/presentation/screens/${ent}_screen.dart`,
+          `apps/mobile/test/features/${ent}/${ent}_widget_test.dart`,
+        ];
+      }
+      return [
+        `apps/mobile/lib/core/config.dart`,
+        `apps/mobile/lib/modules/${ent}/${ent}_model.dart`,
+        `apps/mobile/lib/modules/${ent}/${ent}_provider.dart`,
+        `apps/mobile/lib/modules/${ent}/${ent}_page.dart`,
+        `apps/mobile/test/${ent}_test.dart`,
+      ];
+    }
+    if (stackId === "kotlin-multiplatform") {
+      return [
+        `apps/mobile/composeApp/src/commonMain/kotlin/domain/${Cap}.kt`,
+        `apps/mobile/composeApp/src/commonMain/kotlin/data/${Cap}Repository.kt`,
+        `apps/mobile/composeApp/src/commonMain/kotlin/ui/${Cap}Screen.kt`,
+        `apps/mobile/composeApp/src/androidMain/kotlin/Platform.android.kt`,
+        `apps/mobile/composeApp/src/iosMain/kotlin/Platform.ios.kt`,
+      ];
+    }
+    if (stackId === "capacitor-pwa") {
+      return [
+        `capacitor.config.ts`,
+        `src/mobile/plugins/{biometric,camera,storage}.ts`,
+        `src/features/${ent}/${Cap}MobileView.tsx`,
+        `android/app/src/main/java/...`,
+        `ios/App/App/...`,
+      ];
+    }
+    // react-native-expo
+    if (pattern === "clean-architecture") {
+      return [
+        `apps/mobile/src/app/(tabs)/${ent}.tsx`,
+        `apps/mobile/src/domain/entities/${ent}.ts`,
+        `apps/mobile/src/application/usecases/fetch${Cap}.ts`,
+        `apps/mobile/src/infrastructure/storage/secureStore.ts`,
+        `apps/mobile/src/__tests__/${ent}.test.tsx`,
+      ];
+    }
+    return [
+      `apps/mobile/src/app/(tabs)/${ent}.tsx`,
+      `apps/mobile/src/features/${ent}/components/${Cap}Card.tsx`,
+      `apps/mobile/src/features/${ent}/hooks/use${Cap}.ts`,
+      `apps/mobile/src/lib/apiClient.ts`,
+      `apps/mobile/src/features/${ent}/${ent}.test.tsx`,
+    ];
+  }
+
+  if (platform === "desktop") {
+    if (stackId === "tauri") {
+      return [
+        `apps/desktop/src-tauri/tauri.conf.json`,
+        `apps/desktop/src-tauri/capabilities/default.json`,
+        `apps/desktop/src-tauri/src/commands/${ent}_cmd.rs`,
+        `apps/desktop/src-tauri/src/state/app_state.rs`,
+        `apps/desktop/src-tauri/src/db/local_store.rs`,
+        `apps/desktop/src/features/${ent}/${Cap}DesktopView.tsx`,
+      ];
+    }
+    if (stackId === "electron") {
+      return [
+        `apps/desktop/electron/main.ts`,
+        `apps/desktop/electron/preload.ts`,
+        `apps/desktop/electron/ipc/${ent}.handler.ts`,
+        `apps/desktop/electron/security/permissions.ts`,
+        `apps/desktop/src/renderer/${ent}/${Cap}Page.tsx`,
+      ];
+    }
+    if (stackId === "dotnet-maui") {
+      return [
+        `apps/desktop/DesktopApp.csproj`,
+        `apps/desktop/Domain/Entities/${Cap}.cs`,
+        `apps/desktop/Application/Services/${Cap}Service.cs`,
+        `apps/desktop/ViewModels/${Cap}ViewModel.cs`,
+        `apps/desktop/Views/${Cap}Page.xaml`,
+      ];
+    }
+    return [
+      `apps/desktop/lib/desktop/{window,tray,shortcuts}.dart`,
+      `apps/desktop/lib/features/${ent}/${ent}_screen.dart`,
+      `apps/desktop/lib/core/local_db.dart`,
+      `apps/desktop/test/${ent}_desktop_test.dart`,
+    ];
+  }
+
+  // Web platform trees
+  if (stackId === "nextjs-fullstack") {
+    if (pattern === "clean-architecture") {
+      return [
+        `src/app/(dashboard)/${ent}/page.tsx`,
+        `src/app/api/${ent}/route.ts`,
+        `src/domain/entities/${ent}.ts`,
+        `src/application/usecases/list${Cap}.ts`,
+        `src/infrastructure/db/${ent}.repo.ts`,
+      ];
+    }
+    return [
+      `src/app/(dashboard)/${ent}/page.tsx`,
+      `src/app/api/${ent}/route.ts`,
+      `src/features/${ent}/${Cap}Table.tsx`,
+      `src/features/${ent}/${ent}.schema.ts`,
+      `src/features/${ent}/${ent}.actions.ts`,
+    ];
+  }
+  if (stackId === "sveltekit") {
+    return [
+      `src/routes/${ent}/+page.svelte`,
+      `src/routes/${ent}/+page.server.ts`,
+      `src/lib/features/${ent}/${ent}.service.ts`,
+      `src/lib/components/${Cap}Card.svelte`,
+    ];
+  }
+  if (stackId === "vue-nuxt") {
+    return [
+      `pages/${ent}/index.vue`,
+      `server/api/${ent}/index.get.ts`,
+      `composables/use${Cap}.ts`,
+      `components/${ent}/${Cap}Table.vue`,
+    ];
+  }
+  if (stackId === "astro-island") {
+    return [
+      `src/pages/${ent}.astro`,
+      `src/components/atoms/Button.astro`,
+      `src/components/organisms/${Cap}Island.tsx`,
+      `src/pages/api/${ent}.ts`,
+    ];
+  }
+  // react-express default
+  if (pattern === "clean-architecture") {
+    return [
+      `src/domain/entities/${ent}.ts`,
+      `src/application/usecases/get${Cap}List.ts`,
+      `src/infrastructure/repositories/${ent}.repo.ts`,
+      `src/backend/routes/${ent}.routes.ts`,
+      `src/pages/${Cap}Page.tsx`,
+    ];
+  }
+  if (pattern === "ddd") {
+    return [
+      `src/bounded-contexts/${ent}/domain/${ent}.aggregate.ts`,
+      `src/bounded-contexts/${ent}/application/${ent}.service.ts`,
+      `src/bounded-contexts/${ent}/infrastructure/${ent}.repo.ts`,
+      `src/bounded-contexts/${ent}/presentation/${Cap}Page.tsx`,
+    ];
+  }
+  if (pattern === "atomic") {
+    return [
+      `src/components/atoms/Button.tsx`,
+      `src/components/molecules/SearchBar.tsx`,
+      `src/components/organisms/${Cap}Section.tsx`,
+      `src/pages/${Cap}Page.tsx`,
+    ];
+  }
+  if (pattern === "layered-mvc") {
+    return [
+      `src/models/${ent}.model.ts`,
+      `src/controllers/${ent}.controller.ts`,
+      `src/routes/${ent}.routes.ts`,
+      `src/views/${Cap}View.tsx`,
+    ];
+  }
+  return [
+    `src/features/${ent}/${ent}.types.ts`,
+    `src/features/${ent}/${ent}.service.ts`,
+    `src/features/${ent}/${Cap}Page.tsx`,
+    `src/backend/routes/${ent}.routes.ts`,
+  ];
+}
+
 export function resolvePlatformTargets(cfg: ProjectConfig): PlatformTarget[] {
   if (cfg.platformTargets && cfg.platformTargets.length > 0) {
     const valid = cfg.platformTargets.filter(
@@ -512,7 +846,6 @@ export function resolvePlatformStacks(
   cfg: ProjectConfig,
   styleCfg?: UiStyleConfig
 ): Record<PlatformTarget, string> {
-  const targets = resolvePlatformTargets(cfg);
   const webDefault = styleCfg?.frontendFramework
     ? mapFrontendFrameworkToWebStack(styleCfg.frontendFramework)
     : "react-express";
@@ -520,26 +853,200 @@ export function resolvePlatformStacks(
     cfg.platform === "mobile-flutter" ? "flutter" : "react-native-expo";
   const desktopDefault = "tauri";
 
-  const existingWeb = cfg.platformStacks?.web;
-  const existingMobile = cfg.platformStacks?.mobile;
-  const existingDesktop = cfg.platformStacks?.desktop;
+  const wCand = cfg.platformConfigs?.web?.stack || cfg.platformStacks?.web;
+  const mCand = cfg.platformConfigs?.mobile?.stack || cfg.platformStacks?.mobile;
+  const dCand = cfg.platformConfigs?.desktop?.stack || cfg.platformStacks?.desktop;
 
-  const validWeb = PLATFORM_TECH_OPTIONS.web.some((o) => o.id === existingWeb)
-    ? existingWeb!
-    : webDefault;
-  const validMobile = PLATFORM_TECH_OPTIONS.mobile.some((o) => o.id === existingMobile)
-    ? existingMobile!
-    : mobileDefault;
-  const validDesktop = PLATFORM_TECH_OPTIONS.desktop.some((o) => o.id === existingDesktop)
-    ? existingDesktop!
-    : desktopDefault;
-
-  // If user didn't pick mobile yet and desktop is flutter-desktop, bias recommended in helper
-  void targets;
   return {
-    web: validWeb,
-    mobile: validMobile,
-    desktop: validDesktop,
+    web: PLATFORM_TECH_OPTIONS.web.some((o) => o.id === wCand) ? wCand! : webDefault,
+    mobile: PLATFORM_TECH_OPTIONS.mobile.some((o) => o.id === mCand) ? mCand! : mobileDefault,
+    desktop: PLATFORM_TECH_OPTIONS.desktop.some((o) => o.id === dCand) ? dCand! : desktopDefault,
+  };
+}
+
+export function getDefaultPlatformTesting(
+  platform: PlatformTarget,
+  _stackId: string,
+  dbEngine: DatabaseEngine = "sql"
+): TestingOption[] {
+  if (platform === "mobile") {
+    return ["unit", "integration", "mobile-widget", "offline-sync"];
+  }
+  if (platform === "desktop") {
+    return ["unit", "integration", "desktop-ipc", "offline-sync"];
+  }
+  const webTests: TestingOption[] = ["unit", "integration", "e2e", "load"];
+  if (dbEngine === "sql") webTests.push("db-migration");
+  return webTests;
+}
+
+export function getDefaultPlatformSecurity(
+  platform: PlatformTarget
+): SecurityOption[] {
+  if (platform === "mobile") {
+    return ["jwt", "rbac", "validation", "owasp", "env-vault", "secure-storage", "cert-pinning", "local-encryption"];
+  }
+  if (platform === "desktop") {
+    return ["jwt", "rbac", "validation", "owasp", "env-vault", "ipc-sandbox", "code-signing", "local-encryption"];
+  }
+  return ["jwt", "rbac", "validation", "owasp", "env-vault", "rate-limit", "cors", "csp-csrf"];
+}
+
+export function getDefaultPlatformCoverage(platform: PlatformTarget): number {
+  if (platform === "desktop") return 85;
+  if (platform === "mobile") return 85;
+  return 80;
+}
+
+export function getDefaultPlatformSkills(
+  platform: PlatformTarget,
+  stackId: string
+): string[] {
+  const core = [
+    "clean-code-standards",
+    "security-owasp-appsec",
+    "auth-rbac-governance",
+    "database-migration-dba",
+    "feature-prd-spec",
+    "code-review-guardian",
+    "ai-agent-handoff",
+  ];
+  if (platform === "web") {
+    return [
+      ...core,
+      "system-architecture",
+      "api-contract-openapi",
+      "ui-design-system",
+      "testing-qa-automation",
+      "observability-incident",
+      "web-perf-vitals",
+      ...(stackId === "nextjs-fullstack" ? ["nextjs-rsc-boundaries"] : []),
+    ];
+  }
+  if (platform === "mobile") {
+    return [
+      ...core,
+      "performance-offline-sync",
+      "mobile-masvs-hardening",
+      "mobile-store-release",
+      "mobile-ux-touch",
+      ...(stackId === "flutter" ? ["flutter-riverpod-arch"] : stackId === "react-native-expo" ? ["expo-native-bridge"] : []),
+    ];
+  }
+  // desktop
+  return [
+    ...core,
+    "performance-offline-sync",
+    "desktop-ipc-hardening",
+    "desktop-packaging-signing",
+    "desktop-os-integration",
+    ...(stackId === "tauri" ? ["tauri-rust-capabilities"] : []),
+  ];
+}
+
+export function resolvePlatformScopeConfig(
+  cfg: ProjectConfig,
+  platform: PlatformTarget,
+  styleCfg?: UiStyleConfig,
+  dbEngine: DatabaseEngine = "sql"
+): PlatformScopeConfig {
+  const stacks = resolvePlatformStacks(cfg, styleCfg);
+  const stack = stacks[platform];
+  const existing = cfg.platformConfigs?.[platform];
+
+  if (existing) {
+    return {
+      stack: PLATFORM_TECH_OPTIONS[platform].some((o) => o.id === existing.stack)
+        ? existing.stack
+        : stack,
+      folderPattern: existing.folderPattern,
+      testing: Array.isArray(existing.testing) ? existing.testing : getDefaultPlatformTesting(platform, stack, dbEngine),
+      coverageTarget: typeof existing.coverageTarget === "number" ? existing.coverageTarget : getDefaultPlatformCoverage(platform),
+      security: Array.isArray(existing.security) ? existing.security : getDefaultPlatformSecurity(platform),
+      aiSkills: Array.isArray(existing.aiSkills) ? existing.aiSkills : getDefaultPlatformSkills(platform, stack),
+    };
+  }
+
+  // Fallback for legacy projects without platformConfigs: derive realistic scoped defaults
+  const stackMeta = getTechOption(platform, stack);
+  const allowedTesting = new Set(getTestingOptionsForPlatform(platform, stack).map((o) => o.id));
+  const allowedSecurity = new Set(getSecurityOptionsForPlatform(platform, stack).map((o) => o.id));
+  const inheritedTesting = cfg.testing.filter((id) => allowedTesting.has(id));
+  const inheritedSecurity = cfg.security.filter((id) => allowedSecurity.has(id));
+
+  return {
+    stack,
+    folderPattern:
+      cfg.platformTargets && cfg.platformTargets.length === 1
+        ? cfg.folderPattern
+        : stackMeta.defaultPattern,
+    testing:
+      inheritedTesting.length > 0
+        ? inheritedTesting
+        : getDefaultPlatformTesting(platform, stack, dbEngine),
+    coverageTarget:
+      typeof cfg.coverageTarget === "number"
+        ? cfg.coverageTarget
+        : getDefaultPlatformCoverage(platform),
+    security:
+      inheritedSecurity.length > 0
+        ? inheritedSecurity
+        : getDefaultPlatformSecurity(platform),
+    aiSkills: Array.isArray(cfg.aiSkills)
+      ? cfg.aiSkills
+      : getDefaultPlatformSkills(platform, stack),
+  };
+}
+
+/**
+ * Updates one platform's independent scope config and keeps top-level legacy mirrors synced.
+ */
+export function updatePlatformScopeConfig(
+  cfg: ProjectConfig,
+  platform: PlatformTarget,
+  patch: Partial<PlatformScopeConfig>,
+  styleCfg?: UiStyleConfig,
+  dbEngine: DatabaseEngine = "sql"
+): ProjectConfig {
+  const targets = resolvePlatformTargets(cfg);
+  const nextConfigs: Partial<Record<PlatformTarget, PlatformScopeConfig>> = {};
+  for (const t of targets) {
+    const current = resolvePlatformScopeConfig(cfg, t, styleCfg, dbEngine);
+    nextConfigs[t] = t === platform ? { ...current, ...patch } : current;
+  }
+
+  const nextStacks: Partial<Record<PlatformTarget, string>> = {};
+  const mergedTesting = new Set<TestingOption>();
+  const mergedSecurity = new Set<SecurityOption>();
+  const mergedSkills = new Set<string>();
+  let totalCoverage = 0;
+
+  for (const t of targets) {
+    const sc = nextConfigs[t]!;
+    nextStacks[t] = sc.stack;
+    sc.testing.forEach((x) => mergedTesting.add(x));
+    sc.security.forEach((x) => mergedSecurity.add(x));
+    sc.aiSkills.forEach((x) => mergedSkills.add(x));
+    totalCoverage += sc.coverageTarget;
+  }
+
+  const fullStacks: Record<PlatformTarget, string> = {
+    web: nextStacks.web || resolvePlatformStacks(cfg, styleCfg).web,
+    mobile: nextStacks.mobile || resolvePlatformStacks(cfg, styleCfg).mobile,
+    desktop: nextStacks.desktop || resolvePlatformStacks(cfg, styleCfg).desktop,
+  };
+
+  return {
+    ...cfg,
+    platform: deriveLegacyPlatformFocus(targets, fullStacks),
+    platformTargets: targets,
+    platformStacks: nextStacks,
+    platformConfigs: nextConfigs,
+    folderPattern: nextConfigs[targets[0]]?.folderPattern || cfg.folderPattern,
+    testing: Array.from(mergedTesting),
+    security: Array.from(mergedSecurity),
+    coverageTarget: Math.round(totalCoverage / Math.max(1, targets.length)),
+    aiSkills: Array.from(mergedSkills),
   };
 }
 
@@ -580,29 +1087,27 @@ export function getPlatformRecommendations(
         : "Disarankan karena installer sangat ringan (~10MB), aman & bisa membungkus UI Web langsung.",
   };
 
-  // Point 2: Folder pattern recommendations
   let recommendedPatterns: FolderPattern[] = ["feature-based", "clean-architecture"];
   let patternReason =
     "Struktur modular menjaga batas fitur tetap rapi dan mudah dikembangkan tim.";
   if (multi) {
     recommendedPatterns = ["ddd", "clean-architecture"];
     patternReason =
-      "Multi-platform aktif: gunakan Domain-Driven Design (DDD) atau Clean Architecture agar kontrak domain di packages/shared-contracts terpisah dari UI tiap platform.";
+      "Multi-platform aktif: gunakan kontrak domain bersama di packages/shared-contracts dan isolasi folder per platform.";
   } else if (hasMobile && activeStacks.mobile === "flutter") {
     recommendedPatterns = ["clean-architecture", "feature-based"];
     patternReason =
-      "Flutter sangat rapi memakai Clean Architecture (domain/data/presentation) untuk mendukung offline-first & pengujian widget.";
+      "Flutter sangat rapi memakai Clean Architecture (domain/data/presentation).";
   } else if (hasDesktop && activeStacks.desktop === "tauri") {
     recommendedPatterns = ["clean-architecture", "feature-based"];
     patternReason =
-      "Pisahkan logika native Rust (src-tauri) dari UI melalui layer adapter/usecase yang jelas.";
+      "Pisahkan command native Rust (src-tauri) dari UI melalui layer adapter yang jelas.";
   } else if (hasWeb) {
     recommendedPatterns = ["feature-based", "clean-architecture"];
     patternReason =
-      "Feature-Based mempercepat iterasi modul Web sambil tetap siap diekspansi ke multi-platform.";
+      "Feature-Based mempercepat iterasi modul Web sambil tetap siap diekspansi.";
   }
 
-  // Point 3: Testing recommendations
   const testingSet = new Set<TestingOption>(["unit", "integration"]);
   if (dbEngine === "sql") testingSet.add("db-migration");
   if (hasWeb) {
@@ -623,7 +1128,6 @@ export function getPlatformRecommendations(
     .map((t) => t.toUpperCase())
     .join(" + ")}.`;
 
-  // Point 4: Security recommendations
   const secSet = new Set<SecurityOption>(["jwt", "rbac", "validation", "owasp", "env-vault"]);
   if (hasWeb) {
     secSet.add("rate-limit");
@@ -645,7 +1149,6 @@ export function getPlatformRecommendations(
     .map((t) => t.toUpperCase())
     .join(" + ")}.`;
 
-  // Point 5: CI/CD & Git Flow recommendations
   let recommendedCicd: CicdOption = "github-actions";
   let cicdReason = "Otomasi lint, test, dan build setiap Pull Request.";
   if (hasDesktop || targets.length === 3) {
@@ -699,10 +1202,32 @@ export function applyRecommendedProjectConfig(
   const currentStacks = resolvePlatformStacks(cfg, styleCfg);
   const rec = getPlatformRecommendations(targets, currentStacks, dbEngine);
 
+  const nextConfigs: Partial<Record<PlatformTarget, PlatformScopeConfig>> = {};
   const nextStacks: Partial<Record<PlatformTarget, string>> = {};
+  const mergedTesting = new Set<TestingOption>();
+  const mergedSecurity = new Set<SecurityOption>();
+  const mergedSkills = new Set<string>();
+
   for (const t of targets) {
-    nextStacks[t] = rec.recommendedStacks[t];
+    const stackId = rec.recommendedStacks[t];
+    const meta = getTechOption(t, stackId);
+    const testing = getDefaultPlatformTesting(t, stackId, dbEngine);
+    const security = getDefaultPlatformSecurity(t);
+    const aiSkills = getDefaultPlatformSkills(t, stackId);
+    nextStacks[t] = stackId;
+    nextConfigs[t] = {
+      stack: stackId,
+      folderPattern: meta.defaultPattern,
+      testing,
+      coverageTarget: getDefaultPlatformCoverage(t),
+      security,
+      aiSkills,
+    };
+    testing.forEach((x) => mergedTesting.add(x));
+    security.forEach((x) => mergedSecurity.add(x));
+    aiSkills.forEach((x) => mergedSkills.add(x));
   }
+
   const fullStacks: Record<PlatformTarget, string> = {
     web: nextStacks.web || currentStacks.web,
     mobile: nextStacks.mobile || currentStacks.mobile,
@@ -715,10 +1240,12 @@ export function applyRecommendedProjectConfig(
     platform: deriveLegacyPlatformFocus(targets, fullStacks),
     platformTargets: targets,
     platformStacks: nextStacks,
+    platformConfigs: nextConfigs,
     folderPattern: rec.recommendedPatterns[0],
-    testing: rec.recommendedTesting,
+    testing: Array.from(mergedTesting),
     coverageTarget: rec.recommendedCoverage,
-    security: rec.recommendedSecurity,
+    security: Array.from(mergedSecurity),
+    aiSkills: Array.from(mergedSkills),
     cicd: rec.recommendedCicd,
     gitFlow: rec.recommendedGitFlow,
   };
@@ -726,6 +1253,122 @@ export function applyRecommendedProjectConfig(
   return {
     config: nextConfig,
     nextFrontendFramework: targets.includes("web") ? webMeta.linkedFrontendFramework : undefined,
+  };
+}
+
+/**
+ * Real deterministic traceability audit across BPMN -> DBML -> Mock Data -> UI -> Platform Scopes.
+ */
+export function computeBlueprintTraceability(
+  project: StudioProject,
+  schema: DbmlSchema
+): BlueprintTraceReport {
+  const checks: BlueprintTraceCheck[] = [];
+  const tableSet = new Set(schema.tables.map((t) => t.name));
+
+  // 1. BPMN -> DBML target table check
+  const diagrams = project.bpmnDiagrams && project.bpmnDiagrams.length > 0
+    ? project.bpmnDiagrams
+    : [{ id: "main", name: "Alur Utama", diagram: project.bpmn }];
+  const missingBpmnTables = new Set<string>();
+  let dbActionCount = 0;
+  for (const d of diagrams) {
+    for (const n of d.diagram.nodes) {
+      if (n.targetTable) {
+        dbActionCount++;
+        if (!tableSet.has(n.targetTable)) missingBpmnTables.add(n.targetTable);
+      }
+    }
+  }
+  checks.push({
+    id: "bpmn-dbml",
+    stage: "bpmn",
+    status: missingBpmnTables.size === 0 ? "ok" : "warn",
+    title: "Keterhubungan BPMN → DBML",
+    detail:
+      missingBpmnTables.size === 0
+        ? `${diagrams.length} diagram (${dbActionCount} aksi DB) terhubung valid ke tabel DBML.`
+        : `Tabel di BPMN belum ada di DBML: ${Array.from(missingBpmnTables).slice(0, 4).join(", ")}.`,
+  });
+
+  // 2. DBML schema integrity
+  const orphanTables = schema.tables.filter(
+    (t) => !schema.refs.some((r) => r.fromTable === t.name || r.toTable === t.name)
+  );
+  checks.push({
+    id: "dbml-relations",
+    stage: "dbml",
+    status: schema.errors.length === 0 && schema.tables.length > 0 ? "ok" : "warn",
+    title: "Validitas Skema & Relasi Database",
+    detail:
+      schema.errors.length === 0
+        ? `${schema.tables.length} tabel, ${schema.refs.length} relasi (${orphanTables.length} tabel referensi mandiri).`
+        : `${schema.errors.length} error sintaks DBML perlu diperbaiki.`,
+  });
+
+  // 3. Mock Data coverage
+  const emptyTables = schema.tables
+    .map((t) => t.name)
+    .filter((name) => (project.mockData[name]?.length || 0) === 0);
+  checks.push({
+    id: "mock-coverage",
+    stage: "mock",
+    status: emptyTables.length === 0 ? "ok" : "warn",
+    title: "Cakupan Data Uji (Mock Data)",
+    detail:
+      emptyTables.length === 0
+        ? `Seluruh ${schema.tables.length} tabel memiliki baris data uji realistis.`
+        : `${emptyTables.length} tabel belum berisi data: ${emptyTables.slice(0, 4).join(", ")}.`,
+  });
+
+  // 4. UI Page table bindings
+  const missingUiBindings = new Set<string>();
+  for (const p of project.uiPages) {
+    for (const c of p.components) {
+      if (c.tableBinding && !tableSet.has(c.tableBinding)) {
+        missingUiBindings.add(c.tableBinding);
+      }
+    }
+  }
+  checks.push({
+    id: "ui-bindings",
+    stage: "ui",
+    status: missingUiBindings.size === 0 ? "ok" : "warn",
+    title: "Binding Data Visual App → DBML",
+    detail:
+      missingUiBindings.size === 0
+        ? `${project.uiPages.length} route UI & ${(project.uiComponents || []).length} komponen reusable terhubung rapi.`
+        : `Binding tabel tidak ditemukan: ${Array.from(missingUiBindings).slice(0, 4).join(", ")}.`,
+  });
+
+  // 5. Per-platform scope completeness
+  const targets = resolvePlatformTargets(project.projectConfig);
+  for (const t of targets) {
+    const sc = resolvePlatformScopeConfig(
+      project.projectConfig,
+      t,
+      project.uiStyleConfig,
+      project.dbEngine || "sql"
+    );
+    const meta = getTechOption(t, sc.stack);
+    const ok = sc.testing.length >= 2 && sc.security.length >= 3 && sc.aiSkills.length >= 1;
+    checks.push({
+      id: `platform-${t}`,
+      stage: "platform",
+      status: ok ? "ok" : "warn",
+      title: `Scope ${t.toUpperCase()} (${meta.shortLabel})`,
+      detail: ok
+        ? `Folder ${sc.folderPattern} · ${sc.testing.length} tes (${sc.coverageTarget}%) · ${sc.security.length} kontrol aman · ${sc.aiSkills.length} skill AI.`
+        : `Lengkapi minimal 2 lapis tes, 3 kontrol keamanan, dan 1 skill AI untuk ${t.toUpperCase()}.`,
+    });
+  }
+
+  const passedChecks = checks.filter((c) => c.status === "ok").length;
+  return {
+    totalChecks: checks.length,
+    passedChecks,
+    warnChecks: checks.length - passedChecks,
+    checks,
   };
 }
 
@@ -748,8 +1391,7 @@ function toPascal(str: string): string {
 
 /**
  * Generates real platform-specific starter files and architecture documentation
- * for every checked target platform (Web, Mobile, Desktop) plus shared contracts
- * when 2+ platforms are selected.
+ * driven by EACH platform's independent PlatformScopeConfig.
  */
 export function generatePlatformScaffoldFiles(
   project: StudioProject,
@@ -757,14 +1399,17 @@ export function generatePlatformScaffoldFiles(
 ): GeneratedFile[] {
   const files: GeneratedFile[] = [];
   const cfg = project.projectConfig;
+  const dbEngine = project.dbEngine || "sql";
   const targets = resolvePlatformTargets(cfg);
-  const stacks = resolvePlatformStacks(cfg, project.uiStyleConfig);
   const slug = slugify(project.name);
   const pkgId = `id.rangka.${slug.replace(/-/g, "")}`;
   const entities = schema.tables.slice(0, 12);
+  const sampleEntity = schema.tables[0]?.name || "orders";
 
   if (targets.includes("web")) {
-    const webMeta = getTechOption("web", stacks.web);
+    const sc = resolvePlatformScopeConfig(cfg, "web", project.uiStyleConfig, dbEngine);
+    const webMeta = getTechOption("web", sc.stack);
+    const tree = buildFolderPreviewTree("web", sc.stack, sc.folderPattern, sampleEntity);
     files.push({
       path: "docs/platforms/WEB_ARCHITECTURE.md",
       language: "md",
@@ -772,8 +1417,16 @@ export function generatePlatformScaffoldFiles(
 
 - **Teknologi Base**: ${webMeta.label} (${webMeta.language})
 - **Runtime**: ${webMeta.runtime}
+- **Pola Folder (Scope Web)**: \`${sc.folderPattern}\`
+- **Testing & Coverage Gate**: ${sc.testing.join(", ") || "standar"} (target **${sc.coverageTarget}%**)
+- **Kontrol Keamanan**: ${sc.security.join(", ") || "standar minimum"}
+- **Skill AI Terpasang**: ${sc.aiSkills.length} skill
 - **Target Build**: \`${webMeta.buildOutputs}\`
-- **Alasan Pemilihan**: ${webMeta.bestFor}
+
+## Struktur Folder Scope Web
+\`\`\`text
+${tree.join("\n")}
+\`\`\`
 
 ## Keunggulan Utama
 ${webMeta.strengths.map((s) => `- ${s}`).join("\n")}
@@ -787,7 +1440,9 @@ ${webMeta.strengths.map((s) => `- ${s}`).join("\n")}
   }
 
   if (targets.includes("mobile")) {
-    const mMeta = getTechOption("mobile", stacks.mobile);
+    const sc = resolvePlatformScopeConfig(cfg, "mobile", project.uiStyleConfig, dbEngine);
+    const mMeta = getTechOption("mobile", sc.stack);
+    const tree = buildFolderPreviewTree("mobile", sc.stack, sc.folderPattern, sampleEntity);
     files.push({
       path: "docs/platforms/MOBILE_ARCHITECTURE.md",
       language: "md",
@@ -795,8 +1450,16 @@ ${webMeta.strengths.map((s) => `- ${s}`).join("\n")}
 
 - **Teknologi Base**: ${mMeta.label} (${mMeta.language})
 - **Runtime**: ${mMeta.runtime}
+- **Pola Folder (Scope Mobile)**: \`${sc.folderPattern}\`
+- **Testing & Coverage Gate**: ${sc.testing.join(", ") || "standar"} (target **${sc.coverageTarget}%**)
+- **Kontrol Keamanan**: ${sc.security.join(", ") || "standar minimum"}
+- **Skill AI Terpasang**: ${sc.aiSkills.length} skill
 - **Target Rilis**: \`${mMeta.buildOutputs}\`
-- **Alasan Pemilihan**: ${mMeta.bestFor}
+
+## Struktur Folder Scope Mobile
+\`\`\`text
+${tree.join("\n")}
+\`\`\`
 
 ## Keunggulan Utama
 ${mMeta.strengths.map((s) => `- ${s}`).join("\n")}
@@ -809,7 +1472,7 @@ ${mMeta.strengths.map((s) => `- ${s}`).join("\n")}
 `,
     });
 
-    if (stacks.mobile === "flutter") {
+    if (sc.stack === "flutter") {
       files.push(
         {
           path: "apps/mobile/pubspec.yaml",
@@ -889,6 +1552,7 @@ class HomeScreen extends StatelessWidget {
           path: "apps/mobile/lib/core/api_client.dart",
           language: "dart",
           content: `// Client API terpusat dengan secure token storage untuk ${project.name}
+// Pattern aktif: ${sc.folderPattern} · Coverage target: ${sc.coverageTarget}%
 class ApiClient {
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
@@ -898,7 +1562,7 @@ class ApiClient {
 `,
         }
       );
-    } else if (stacks.mobile === "react-native-expo") {
+    } else if (sc.stack === "react-native-expo") {
       files.push(
         {
           path: "apps/mobile/package.json",
@@ -956,7 +1620,7 @@ export default function App() {
       <View style={styles.card}>
         <Text style={styles.title}>${project.name}</Text>
         <Text style={styles.subtitle}>
-          Client Mobile React Native / Expo · Entitas aktif: ${schema.tables.length}
+          Client Mobile React Native / Expo · Pattern: ${sc.folderPattern} · Entitas: ${schema.tables.length}
         </Text>
       </View>
     </SafeAreaView>
@@ -972,7 +1636,7 @@ const styles = StyleSheet.create({
 `,
         }
       );
-    } else if (stacks.mobile === "kotlin-multiplatform") {
+    } else if (sc.stack === "kotlin-multiplatform") {
       files.push(
         {
           path: "apps/mobile/composeApp/build.gradle.kts",
@@ -1027,7 +1691,9 @@ export default config;
   }
 
   if (targets.includes("desktop")) {
-    const dMeta = getTechOption("desktop", stacks.desktop);
+    const sc = resolvePlatformScopeConfig(cfg, "desktop", project.uiStyleConfig, dbEngine);
+    const dMeta = getTechOption("desktop", sc.stack);
+    const tree = buildFolderPreviewTree("desktop", sc.stack, sc.folderPattern, sampleEntity);
     files.push({
       path: "docs/platforms/DESKTOP_ARCHITECTURE.md",
       language: "md",
@@ -1035,8 +1701,16 @@ export default config;
 
 - **Teknologi Base**: ${dMeta.label} (${dMeta.language})
 - **Runtime**: ${dMeta.runtime}
+- **Pola Folder (Scope Desktop)**: \`${sc.folderPattern}\`
+- **Testing & Coverage Gate**: ${sc.testing.join(", ") || "standar"} (target **${sc.coverageTarget}%**)
+- **Kontrol Keamanan**: ${sc.security.join(", ") || "standar minimum"}
+- **Skill AI Terpasang**: ${sc.aiSkills.length} skill
 - **Target Installer**: \`${dMeta.buildOutputs}\`
-- **Alasan Pemilihan**: ${dMeta.bestFor}
+
+## Struktur Folder Scope Desktop
+\`\`\`text
+${tree.join("\n")}
+\`\`\`
 
 ## Keunggulan Utama
 ${dMeta.strengths.map((s) => `- ${s}`).join("\n")}
@@ -1048,7 +1722,7 @@ ${dMeta.strengths.map((s) => `- ${s}`).join("\n")}
 `,
     });
 
-    if (stacks.desktop === "tauri") {
+    if (sc.stack === "tauri") {
       files.push(
         {
           path: "apps/desktop/src-tauri/tauri.conf.json",
@@ -1119,7 +1793,7 @@ fn main() {
 `,
         }
       );
-    } else if (stacks.desktop === "electron") {
+    } else if (sc.stack === "electron") {
       files.push(
         {
           path: "apps/desktop/electron/main.ts",
@@ -1160,7 +1834,7 @@ contextBridge.exposeInMainWorld("rangkaDesktop", {
 `,
         }
       );
-    } else if (stacks.desktop === "flutter-desktop") {
+    } else if (sc.stack === "flutter-desktop") {
       files.push({
         path: "apps/desktop/README.md",
         language: "md",
@@ -1236,12 +1910,13 @@ ${interfaceBlocks || "export interface BaseEntityDto {\n  id: number | string;\n
 
 Platform aktif: **${targets.map((t) => t.toUpperCase()).join(", ")}**
 
-| Platform | Teknologi Base | Output Build |
-| --- | --- | --- |
+| Platform | Teknologi Base | Pola Folder | Coverage | Keamanan | Skill AI |
+| --- | --- | --- | --- | --- | --- |
 ${targets
   .map((t) => {
-    const m = getTechOption(t, stacks[t]);
-    return `| **${t.toUpperCase()}** | ${m.label} | \`${m.buildOutputs}\` |`;
+    const sc = resolvePlatformScopeConfig(cfg, t, project.uiStyleConfig, dbEngine);
+    const m = getTechOption(t, sc.stack);
+    return `| **${t.toUpperCase()}** | ${m.label} | \`${sc.folderPattern}\` | ${sc.coverageTarget}% | ${sc.security.length} kontrol | ${sc.aiSkills.length} skill |`;
   })
   .join("\n")}
 
